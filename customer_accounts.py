@@ -114,7 +114,14 @@ def attempt(action, identity, limit=12, window=300, now=None):
             if row and row['count'] >= limit:
                 raise PermissionError('Too many attempts. Wait a few minutes before trying again.')
             c.execute('INSERT INTO customer_auth_limits VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1', (key,now+window))
-    _retry_busy(_record)
+    try:
+        _retry_busy(_record)
+    except sqlite3.OperationalError:
+        # The limiter is advisory: a locked limiter table must not block
+        # sign-in (a read) or hide whether an account exists. Log it and
+        # continue; the auth write itself still enforces storage errors.
+        import logging
+        logging.getLogger(__name__).warning('auth limiter unavailable; continuing without rate-limit record')
 
 
 @_storage_errors
