@@ -149,3 +149,15 @@ Run regression tests with `python -m unittest discover -s tests -v`. Facebook te
 `render.yaml` defines a Docker worker. The Render free tier has an **ephemeral filesystem** and sleeps after
 15 minutes, so the dedupe DB and outbox do not persist. Use Render only for manual or long-running runs;
 GitHub Actions is the primary scheduler.
+
+## Clip Studio
+
+Clip Studio is an Auto Poster feature that turns a podcast episode — a
+local file or a video URL — into a finished vertical clip (hook,
+captions, speaker framing, loudness-normalized, face-checked) and hands
+it into the same `outbox/` queue this pipeline publishes from, with its
+caption built from the clip's hook. It ships with its own engine,
+per-client brand kits, style registers, editable captions, and a
+standalone local web UI. Its extra dependencies live in
+`requirements-clip.txt`, separate from the main pipeline's. See
+[features/clip_studio/README.md](features/clip_studio/README.md).
