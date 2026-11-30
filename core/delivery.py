@@ -9,17 +9,33 @@ from __future__ import annotations
 import sqlite3
 
 
+_CREATE_TABLE = """
+    CREATE TABLE IF NOT EXISTS deliveries (
+        record_hash TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'uncertain', 'skipped')),
+        remote_ref TEXT,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (record_hash, destination)
+    )
+"""
+
+
 def initialize(conn: sqlite3.Connection) -> None:
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS deliveries (
-            record_hash TEXT NOT NULL,
-            destination TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'uncertain')),
-            remote_ref TEXT,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (record_hash, destination)
+    conn.execute(_CREATE_TABLE)
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deliveries'"
+    ).fetchone()
+    if row and row[0] and "'skipped'" not in row[0]:
+        # Migrate a database created before the 'skipped' status existed:
+        # rebuild the table with the widened CHECK, preserving every row.
+        conn.execute("ALTER TABLE deliveries RENAME TO deliveries_pre_skip")
+        conn.execute(_CREATE_TABLE)
+        conn.execute(
+            "INSERT INTO deliveries (record_hash, destination, status, remote_ref, updated_at) "
+            "SELECT record_hash, destination, status, remote_ref, updated_at FROM deliveries_pre_skip"
         )
-    """)
+        conn.execute("DROP TABLE deliveries_pre_skip")
     conn.commit()
 
 
@@ -32,9 +48,25 @@ def _identity(record_hash: str, destination: str) -> tuple[str, str]:
 def blocked(conn: sqlite3.Connection, record_hash: str, destination: str) -> bool:
     return conn.execute(
         "SELECT 1 FROM deliveries WHERE record_hash = ? AND destination = ? "
-        "AND status IN ('pending', 'published', 'uncertain')",
+        "AND status IN ('pending', 'published', 'uncertain', 'skipped')",
         _identity(record_hash, destination),
     ).fetchone() is not None
+
+
+def skip(conn: sqlite3.Connection, record_hash: str, destination: str) -> bool:
+    """Permanently skip a record that can never be posted (e.g. its photo is gone).
+
+    A skipped record counts as blocked everywhere, so adapters stop offering it
+    and one unusable record cannot stall or fail every later run. It is not an
+    unresolved delivery: nothing was uploaded, so nothing needs reconciling.
+    """
+    cursor = conn.execute(
+        "INSERT INTO deliveries (record_hash, destination, status) VALUES (?, ?, 'skipped') "
+        "ON CONFLICT(record_hash, destination) DO NOTHING",
+        _identity(record_hash, destination),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
 
 
 def claim(conn: sqlite3.Connection, record_hash: str, destination: str) -> bool:

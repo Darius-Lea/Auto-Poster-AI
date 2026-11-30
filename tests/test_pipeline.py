@@ -129,6 +129,21 @@ class PipelineTests(unittest.TestCase):
         self.notify.assert_called_once()
         self.assertTrue(self.notify.call_args.args[1]["Fort Wayne"])
 
+    def test_record_with_missing_image_is_skipped_not_failed(self):
+        self.download.return_value = None
+        results, errors = self.process()
+        self.assertEqual(results["Fort Wayne"], [])
+        self.assertEqual(errors["Fort Wayne"], [])
+        self.publish.assert_not_called()
+        h = main.record_hash(self.record)
+        self.assertTrue(delivery.blocked(self.conn, h, self.destination))
+        self.assertEqual(delivery.list_unresolved(self.conn), [])
+        # A later pass does not retry the skipped record at all.
+        self.download.reset_mock()
+        results, errors = self.process()
+        self.download.assert_not_called()
+        self.assertEqual(errors["Fort Wayne"], [])
+
     def test_missing_page_token_fails_preflight_without_scraping(self):
         os.environ.pop("META_PAGE_ACCESS_TOKEN")
         with patch("sys.argv", ["main.py"]):

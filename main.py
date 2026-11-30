@@ -142,6 +142,15 @@ def process_city(city: dict, conn: sqlite3.Connection, args, results: dict, erro
                 stamped = watermark.stamp(img, city["logo"], out)
                 if not stamped:
                     raise RuntimeError("watermark failed (missing logo or bad image)")
+            except Exception as exc:
+                # The record itself is unusable (most often its photo is gone
+                # from the source site). Skip it for good instead of failing
+                # the whole run, and never let it block every later run.
+                log.warning("Skipping %s: %s", rec.name, exc)
+                if not args.dry_run:
+                    delivery.skip(conn, h, destination)
+                continue
+            try:
                 cap = caption_mod.make_caption(rec, name)
                 if args.dry_run:
                     log.info("DRY RUN: would publish %s | %s", rec.name, cap)

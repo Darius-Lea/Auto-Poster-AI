@@ -14,6 +14,37 @@ class DeliveryTests(unittest.TestCase):
     def tearDown(self):
         self.conn.close()
 
+    def test_skip_blocks_forever_without_needing_reconciliation(self):
+        self.assertTrue(delivery.skip(self.conn, "record", "meta:123"))
+        self.assertTrue(delivery.blocked(self.conn, "record", "meta:123"))
+        self.assertFalse(delivery.skip(self.conn, "record", "meta:123"))
+        self.assertEqual(delivery.list_unresolved(self.conn), [])
+
+    def test_initialize_migrates_pre_skip_database(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("""
+            CREATE TABLE deliveries (
+                record_hash TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'uncertain')),
+                remote_ref TEXT,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (record_hash, destination)
+            )
+        """)
+        conn.execute(
+            "INSERT INTO deliveries (record_hash, destination, status, remote_ref) "
+            "VALUES ('old', 'meta:123', 'published', 'meta:123_1')"
+        )
+        conn.commit()
+        delivery.initialize(conn)
+        self.assertEqual(
+            conn.execute("SELECT status, remote_ref FROM deliveries").fetchone(),
+            ("published", "meta:123_1"),
+        )
+        self.assertTrue(delivery.skip(conn, "new", "meta:123"))
+        conn.close()
+
     def test_same_record_can_reach_each_destination(self):
         self.assertTrue(delivery.claim(self.conn, "record", "queue:fort-wayne"))
         delivery.complete(self.conn, "record", "queue:fort-wayne", "outbox/file.json")
