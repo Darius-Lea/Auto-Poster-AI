@@ -22,3 +22,15 @@ services:
         sync: false
       - key: POSTIZ_API_KEY
         sync: false
+  # Clip Studio web UI (features/clip_studio/app/server.py). The engine's
+  # binary assets (fonts, YuNet face model) are not in the repo; the app
+  # downloads them itself on first start (see ensure_assets in
+  # features/clip_studio/engine/clip_engine.py). Render sets PORT, which
+  # the server honors. NOTE: the native Python runtime has no ffmpeg;
+  # renders need ffmpeg available to the service.
+  - type: web
+    name: auto-poster-clip-studio
+    runtime: python
+    buildCommand: pip install -r requirements-clip.txt
+    startCommand: python features/clip_studio/app/server.py
+    healthCheckPath: /

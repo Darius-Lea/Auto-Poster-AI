@@ -14,6 +14,7 @@ Jobs persist on disk (data/jobs.json + data/outputs/) so a restart
 loses nothing: queued jobs stay queued, a job that was mid-render is
 re-queued, finished clips stay in the library.
 """
+import base64
 import json
 import os
 import re
@@ -31,6 +32,11 @@ ENGINE = os.path.join(ROOT, 'engine')
 ENGINE_PY = os.path.join(ENGINE, 'clip_engine.py')
 BRANDS_DIR = os.path.join(ENGINE, 'brands')
 LOGO = os.path.join(ENGINE, 'assets', 'logo-icon.png')
+# 1x1 transparent PNG, served when the brand logo file is absent
+# (see the /logo.png route).
+_BLANK_PNG = base64.b64decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk'
+    'YAAAAAYAAjCB0C8AAAAASUVORK5CYII=')
 EXAMPLE_CLIP = os.path.join(APP_DIR, 'assets', 'example-clip.mp4')
 SAMPLE_FILE = os.path.join(APP_DIR, 'sample', 'sample-podcast.mp4')
 # The bundled sample is a 60-second podcast section; this window is a
@@ -42,7 +48,10 @@ OUTPUTS = os.path.join(DATA, 'outputs')
 UPLOADS = os.path.join(DATA, 'uploads')
 JOBFILES = os.path.join(DATA, 'jobfiles')
 JOBS_FILE = os.path.join(DATA, 'jobs.json')
-PORT = int(os.environ.get('CLIP_STUDIO_PORT', '8765'))
+# Render (and most hosts) assign the port through PORT; CLIP_STUDIO_PORT
+# stays as the local override. PORT wins when both are set.
+PORT = int(os.environ.get('PORT')
+           or os.environ.get('CLIP_STUDIO_PORT', '8765'))
 
 for d in (DATA, OUTPUTS, UPLOADS, JOBFILES):
     os.makedirs(d, exist_ok=True)
@@ -382,6 +391,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_bytes(self, data, ctype):
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def send_file(self, path, ctype, download_name=None, inline=False):
         if not os.path.isfile(path):
             self.send_json({'error': 'file not found'}, 404)
@@ -417,7 +433,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(MONEY_PAGE)
             return
         if path in ('/logo.png', '/favicon.ico'):
-            self.send_file(LOGO, 'image/png', inline=True)
+            if os.path.isfile(LOGO):
+                self.send_file(LOGO, 'image/png', inline=True)
+            else:
+                # The logo PNG is brand artwork that is not in the
+                # repo (it cannot travel through the text-only push
+                # flow), so a fresh deploy has none: serve a
+                # transparent pixel instead of a 404 so the header
+                # keeps its shape.
+                self.send_bytes(_BLANK_PNG, 'image/png')
             return
         if path == '/example.mp4':
             self.send_file(EXAMPLE_CLIP, 'video/mp4', inline=True)
@@ -621,10 +645,10 @@ class Handler(BaseHTTPRequestHandler):
 _CSS = """
 :root{--navy:#0C1425;--amber:#FFB020;--paper:#F8FAFC;--slate:#475569}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--paper);color:var(--navy)}
-header{background:var(--navy);color:#fff;padding:14px 22px;display:flex;gap:14px;align-items:center}
-header img{width:44px;height:44px;border-radius:10px;background:#fff}
-header h1{font-size:22px;margin:0}header p{margin:2px 0 0;color:#CBD5E1;font-size:13px}
-header a.nav{color:var(--amber);margin-left:auto;font-weight:700;text-decoration:none;font-size:15px;white-space:nowrap}
+header{background:#fff;color:var(--navy);padding:14px 22px;display:flex;gap:14px;align-items:center;border-bottom:3px solid var(--amber)}
+header img{width:44px;height:44px;border-radius:10px;background:#fff;border:1px solid #E2E8F0}
+header h1{font-size:22px;margin:0}header p{margin:2px 0 0;color:var(--slate);font-size:13px}
+header a.nav{color:var(--navy);margin-left:auto;font-weight:700;text-decoration:none;font-size:15px;white-space:nowrap;border-bottom:2px solid var(--amber)}
 main{max-width:980px;margin:0 auto;padding:20px}
 .card{background:#fff;border:1px solid #E2E8F0;border-radius:12px;padding:18px;margin-bottom:18px}
 label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}
@@ -639,7 +663,7 @@ button.big{font-size:16px;padding:14px 22px}
 .job:first-child{border-top:0}
 .small{font-size:12px;color:var(--slate)}
 .help{font-size:12px;color:var(--slate);margin:3px 0 10px;line-height:1.45}
-video{width:270px;max-width:100%;border-radius:10px;background:#000}
+video{width:270px;max-width:100%;border-radius:10px;background:#E2E8F0}
 .cue{display:grid;grid-template-columns:150px 1fr;gap:8px;margin:6px 0}
 .cue input[type=text]{font-family:inherit}
 .err{color:#B91C1C;font-size:13px;white-space:pre-wrap}
@@ -985,7 +1009,25 @@ document.getElementById('copyBtn').addEventListener('click',async ()=>{
 """
 
 
+def bootstrap_assets():
+    """First-run asset bootstrap: fetch the engine's fonts and face
+    model before the first render. The implementation lives in the
+    engine (ensure_assets) so there is exactly one copy of it; the
+    engine module imports only the standard library at module level,
+    so loading it here is safe. A download failure raises SystemExit
+    with the engine's clear message and the server does not start —
+    a deploy that cannot get its assets should say so, not take
+    jobs it cannot render."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('clip_engine',
+                                                  ENGINE_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.ensure_assets()
+
+
 def main():
+    bootstrap_assets()
     load_jobs()
     threading.Thread(target=worker_loop, daemon=True).start()
     srv = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)

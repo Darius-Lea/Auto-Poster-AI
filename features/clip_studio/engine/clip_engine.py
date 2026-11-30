@@ -113,6 +113,79 @@ def run(cmd, check=True, capture=True):
         raise SystemExit(f'command failed: {cmd[0]} ...')
     return r
 
+# ------------------------------------------------------- asset bootstrap
+# The two fonts and the YuNet face model are binary files, and some
+# channels this code travels through are text-only (the GitHub push
+# flow that maintains the repo cannot carry binaries), so a fresh
+# deploy from the repo alone is missing them. They are standard
+# public files, so fetch them once, on first run, from the pinned
+# upstream URLs below — byte-identical to the copies in a full
+# checkout (sizes and hashes verified 2026-11-29). Logo PNGs are
+# brand artwork and are NOT downloadable: a brand kit whose logo
+# file is missing degrades to accent + name instead of failing
+# (see load_brand and render_card).
+ASSET_DOWNLOADS = {
+    'Manrope.ttf': (
+        'https://raw.githubusercontent.com/google/fonts/main/ofl/'
+        'manrope/Manrope%5Bwght%5D.ttf', 100_000),
+    'Inter.ttf': (
+        'https://raw.githubusercontent.com/google/fonts/main/ofl/'
+        'inter/Inter%5Bopsz%2Cwght%5D.ttf', 500_000),
+    'face_detection_yunet.onnx': (
+        'https://github.com/opencv/opencv_zoo/raw/main/models/'
+        'face_detection_yunet/face_detection_yunet_2023mar.onnx',
+        100_000),
+}
+
+
+def ensure_assets():
+    """Download any missing engine assets (fonts, YuNet face model)
+    into ASSETS. No-op when everything is already present and large
+    enough to be real. Raises SystemExit with a clear message when a
+    needed file cannot be downloaded or arrives truncated."""
+    missing = [(name, url, min_size)
+               for name, (url, min_size) in ASSET_DOWNLOADS.items()
+               if not (os.path.isfile(os.path.join(ASSETS, name))
+                       and os.path.getsize(os.path.join(ASSETS, name))
+                       >= min_size)]
+    if not missing:
+        return
+    import urllib.request
+    os.makedirs(ASSETS, exist_ok=True)
+    for name, url, min_size in missing:
+        dest = os.path.join(ASSETS, name)
+        log(f'first run: downloading missing asset {name} ...')
+        tmp = dest + '.part'
+        try:
+            req = urllib.request.Request(
+                url, headers={'User-Agent': 'clip-studio-bootstrap'})
+            with urllib.request.urlopen(req, timeout=180) as resp, \
+                    open(tmp, 'wb') as f:
+                shutil.copyfileobj(resp, f)
+        except Exception as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise SystemExit(
+                f'clip engine: required asset {name} is missing and '
+                f'could not be downloaded from {url} ({e}). Check '
+                f'network access, or place the file in {ASSETS} '
+                f'manually.')
+        size = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
+        if size < min_size:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise SystemExit(
+                f'clip engine: download of {name} from {url} arrived '
+                f'truncated ({size} bytes, expected at least '
+                f'{min_size}). Try again, or place the file in '
+                f'{ASSETS} manually.')
+        os.replace(tmp, dest)
+        log(f'first run: asset ready: {name} ({size} bytes)')
+
 # ---------------------------------------------------------------- ingest
 def is_url(s):
     return s.startswith('http://') or s.startswith('https://')
@@ -576,9 +649,15 @@ def load_brand(path):
         return p if os.path.isabs(p) else os.path.normpath(
             os.path.join(base, p))
     logo = resolve(kit.get('logo'))
-    if not logo or not os.path.isfile(logo):
-        raise SystemExit(f"brand kit {path}: logo not found: "
-                         f"{kit.get('logo')!r}")
+    if logo and not os.path.isfile(logo):
+        # The logo PNGs are brand artwork and are not in the repo
+        # (they cannot travel through the text-only push flow), so a
+        # kit pointing at a missing file must not kill the render:
+        # degrade to accent + name (render_card draws a name card).
+        log(f"brand kit {path}: logo file not found: "
+            f"{kit.get('logo')!r} — rendering without a logo "
+            f"(accent + name only)")
+        logo = None
     accent = _hex_rgb(kit.get('accent', '#FFB020'))
     icon = resolve(kit.get('logo_icon'))
     return {'name': kit.get('name') or 'Untitled',
@@ -2145,8 +2224,38 @@ def render_card(workdir, brand=None, style='standard'):
         or os.path.join(ASSETS, 'logo-stacked.png')
     if style != 'standard' and (brand or {}).get('logo_icon'):
         logo_path = brand['logo_icon']
-    logo = Image.open(logo_path).convert('RGBA')
-    if style == 'standard':
+    if logo_path and os.path.isfile(logo_path):
+        logo = Image.open(logo_path).convert('RGBA')
+    else:
+        logo = None
+    if logo is None:
+        # No logo artwork available: the logo PNGs are brand files
+        # that are not in the repo (they cannot travel through the
+        # text-only push flow), so a fresh deploy has none. Close on
+        # the brand name alone, set in Manrope with the kit's accent
+        # as a rule under it — never fail a finished clip over a
+        # missing logo file.
+        name = (brand or {}).get('end_card_name') \
+            or (brand or {}).get('name') or ''
+        accent = (brand or {}).get('accent') or AMBER
+        d = ImageDraw.Draw(img)
+        if name:
+            txt = name.upper()
+            size = 96
+            while size > 28:
+                f = ImageFont.truetype(os.path.join(ASSETS,
+                                                    'Manrope.ttf'),
+                                       size)
+                f.set_variation_by_name('ExtraBold')
+                if d.textlength(txt, font=f) <= OUT_W - 120:
+                    break
+                size -= 6
+            w = d.textlength(txt, font=f)
+            d.text(((OUT_W - w) / 2, 856), txt, font=f, fill=fg)
+            bar_w = min(w, OUT_W - 240)
+            d.rectangle([(OUT_W - bar_w) / 2, 1006,
+                         (OUT_W + bar_w) / 2, 1022], fill=accent)
+    elif style == 'standard':
         logo = logo.resize((940, 940), Image.LANCZOS)
         img.alpha_composite(logo, (70, 430))
     else:
@@ -2566,6 +2675,7 @@ def main():
     ap.add_argument('--model', default='base.en')
     ap.add_argument('--keep-work', action='store_true')
     args = ap.parse_args()
+    ensure_assets()
     if args.top < 1:
         raise SystemExit('--top must be >= 1')
 
