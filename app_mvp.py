@@ -430,44 +430,44 @@ def worker():
 PAGE = """
 <!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Auto Poster AI · Post</title><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Auto Poster AI"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#101319">
+<title>Auto Poster AI · Post</title><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Auto Poster AI"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#f7fafc">
 <style>
-:root{color-scheme:dark;font:16px system-ui,-apple-system,sans-serif}
+:root{color-scheme:light;font:16px system-ui,-apple-system,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:#101319;color:#eff3f9}
+body{margin:0;background:#f7fafc;color:#0b1424}
 header,main{max-width:900px;margin:auto;padding:16px}
-header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #303744}
-header b{font-size:19px}a{color:#c8fa89}
+header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #d5dfe9}
+header b{font-size:19px}a{color:#3a6b1f}
 h1{font-size:30px;letter-spacing:-1px;margin:4px 0 8px}
 h2{font-size:17px;margin:0 0 12px}
-p,small{color:#b2bdca;line-height:1.5}
-.panel{background:#1c232e;border:1px solid #343e4d;border-radius:17px;padding:20px;margin:18px 0}
+p,small{color:#50647b;line-height:1.5}
+.panel{background:#ffffff;border:1px solid #d5dfe9;border-radius:17px;padding:20px;margin:18px 0}
 .grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:16px}
 label{display:block;font-weight:650;font-size:13px;margin:15px 0 7px}
 textarea,input,select,button{font:inherit}
-textarea,input,select{width:100%;padding:13px;border-radius:10px;border:1px solid #465267;color:#f2f5f9;background:#111722}
+textarea,input,select{width:100%;padding:13px;border-radius:10px;border:1px solid #b6c7d8;color:#0b1424;background:#ffffff}
 textarea{resize:vertical;min-height:135px}
 button{padding:12px 15px;background:#c7f78b;border:0;border-radius:10px;color:#18251a;font-weight:750;cursor:pointer}
-button.ghost{background:#303b49;color:#e5edf6}
-.pill{display:inline-flex;align-items:center;padding:6px 10px;border-radius:100px;background:#324052;color:#e5eef6;font-size:12px;font-weight:600}
-.success{background:#284737;color:#c7f78b}.pending{background:#514231;color:#ffe0a0}
-.note{padding:12px;border:1px solid #4a5569;background:#26303d;border-radius:10px;font-size:12px;color:#c7d1df;line-height:1.6}
-.dest{display:flex;gap:12px;align-items:center;cursor:pointer;padding:12px 9px;border-bottom:1px solid #344050;margin:0}
+button.ghost{background:#edf3f7;color:#23435c}
+.pill{display:inline-flex;align-items:center;padding:6px 10px;border-radius:100px;background:#edf3f7;color:#23435c;font-size:12px;font-weight:600}
+.success{background:#eaf7ee;color:#244f3c}.pending{background:#fff4d6;color:#7a5a12}
+.note{padding:12px;border:1px solid #d5dfe9;background:#f1f6fa;border-radius:10px;font-size:12px;color:#42566b;line-height:1.6}
+.dest{display:flex;gap:12px;align-items:center;cursor:pointer;padding:12px 9px;border-bottom:1px solid #dae3ec;margin:0}
 .dest input{width:18px;height:18px;flex-shrink:0;accent-color:#c7f78b}
 .dest span{flex:1}.dest small{display:block;font-size:11px}.dest b{font-size:13px}
 .dest .pill{font-size:10px;padding:4px 7px}
 .dest:last-child{border:0}
-details{margin:10px 0;border:1px solid #455369;border-radius:12px}
-summary{cursor:pointer;padding:13px 15px;font-weight:700;color:#d1e7bd}
+details{margin:10px 0;border:1px solid #d5dfe9;border-radius:12px}
+summary{cursor:pointer;padding:13px 15px;font-weight:700;color:#2f5d1f}
 details>div{padding:0 12px 10px}
 .row{display:flex;gap:9px;flex-wrap:wrap}
-.post{border-top:1px solid #384253;padding:12px 0}
+.post{border-top:1px solid #dae3ec;padding:12px 0}
 .post:first-child{border:0}
-.post p{white-space:pre-wrap;overflow-wrap:anywhere;color:#f2f5f9}
+.post p{white-space:pre-wrap;overflow-wrap:anywhere;color:#0b1424}
 .status{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .website{display:flex;align-items:center;gap:8px;margin:9px 0}
 .website input{flex:1;min-width:0}.website button{flex-shrink:0}
-.warning{color:#ffbdbd}
+.warning{color:#b3261e}
 @media(max-width:700px){.grid{grid-template-columns:1fr}header,main{padding:15px}.panel{padding:17px}h1{font-size:27px}}
 </style></head><body>
 <header><b>✳ Auto Poster AI</b><div class="row"><a href="/pages">Facebook Pages</a><a href="/control">⚙ Controls</a><a href="/logout">Sign out</a></div></header>
@@ -598,12 +598,12 @@ document.getElementById('time_zone').value=Intl.DateTimeFormat().resolvedOptions
 
 LOGIN = """<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Auto Poster AI</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png"><link rel="stylesheet" href="/static/brand/brand.css"><meta name="theme-color" content="#0b1424">
-<style>body{background:#101218;color:white;font:16px system-ui;max-width:370px;margin:15vh auto;padding:20px}
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png"><link rel="stylesheet" href="/static/brand/brand.css"><meta name="theme-color" content="#f7fafc">
+<style>body{background:#f7fafc;color:#0b1424;font:16px system-ui;max-width:370px;margin:15vh auto;padding:20px}
 input,button{box-sizing:border-box;width:100%;padding:15px;margin:10px 0;border-radius:10px;font:inherit}
-input{background:#222834;color:white;border:1px solid #444}
+input{background:#ffffff;color:#0b1424;border:1px solid #b6c7d8}
 button{background:#beee83;border:0;color:#122007;font-weight:700}
-p{color:#b1b9c9}a{color:#c8f68a}.member-link{display:block;box-sizing:border-box;padding:15px;margin:12px 0;background:#beee83;color:#122007;border-radius:10px;text-align:center;text-decoration:none;font-weight:700}summary{cursor:pointer;margin-top:26px}</style><h1 class="brand-login-logo"><img class="brand-icon" src="/static/brand/mark.svg" width="48" height="48" alt="">Auto Poster AI</h1><p>One account for your posts, Clip Studio and saved business look.</p>
+p{color:#50647b}a{color:#3a6b1f}.member-link{display:block;box-sizing:border-box;padding:15px;margin:12px 0;background:#beee83;color:#122007;border-radius:10px;text-align:center;text-decoration:none;font-weight:700}summary{cursor:pointer;margin-top:26px}</style><h1 class="brand-login-logo"><img class="brand-icon" src="/static/brand/mark.svg" width="48" height="48" alt="">Auto Poster AI</h1><p>One account for your posts, Clip Studio and saved business look.</p>
 <a class="member-link" href="/account?mode=login">Sign in with my email</a><a class="member-link" href="/account?mode=register">Create my account</a><p><a href="/account/forgot">Forgot your password?</a></p>
 {% if owner_enabled %}<details><summary>Owner controls</summary><p>This separate password is only for the service operator.</p>
 <form method="post" action="/login"><input name="password" type="password"
@@ -616,20 +616,20 @@ WEBSITE_PAGE = """
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Auto Poster AI · Website Autopilot</title>
 <style>
-:root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}
-*{box-sizing:border-box}body{background:#101319;color:#f1f3f8;max-width:620px;margin:auto;padding:22px}
-h1{font-size:27px}p,small{color:#b9c3d1;line-height:1.55}
-section{background:#1d2530;border:1px solid #3c4655;border-radius:16px;padding:20px;margin:18px 0}
+:root{color-scheme:light;font-family:system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}body{background:#f7fafc;color:#0b1424;max-width:620px;margin:auto;padding:22px}
+h1{font-size:27px}p,small{color:#50647b;line-height:1.55}
+section{background:#ffffff;border:1px solid #d5dfe9;border-radius:16px;padding:20px;margin:18px 0}
 label{display:block;font-weight:650;font-size:14px;margin:14px 0 7px}
 input,select,button{font:inherit;border-radius:9px;padding:12px}
-input,select{display:block;width:100%;background:#101722;color:white;border:1px solid #4c5769}
+input,select{display:block;width:100%;background:#ffffff;color:#0b1424;border:1px solid #b6c7d8}
 button{background:#c7f78b;border:0;font-weight:750;color:#172217;cursor:pointer}
-a{color:#c7f78b}.tag{display:inline-block;padding:4px 9px;border-radius:40px;background:#46505f;font-size:12px}
-.item{padding:13px 0;border-top:1px solid #42505e;overflow-wrap:anywhere}
+a{color:#3a6b1f}.tag{display:inline-block;padding:4px 9px;border-radius:40px;background:#edf3f7;color:#23435c;font-size:12px}
+.item{padding:13px 0;border-top:1px solid #dae3ec;overflow-wrap:anywhere}
 </style></head><body><p><a href="/">← Back to Post</a></p>
 <h1>Watch a website</h1>
 {% if preview_mode %}
-<p style="padding:13px;border:1px solid #856b3e;border-radius:12px;background:#393429"><b>Plan your source before subscribing.</b> Saving a URL records a future workflow request only. This preview will not monitor, scrape or publish from websites.</p>
+<p style="padding:13px;border:1px solid #e3cf8a;border-radius:12px;background:#fff8db;color:#5c4a12"><b>Plan your source before subscribing.</b> Saving a URL records a future workflow request only. This preview will not monitor, scrape or publish from websites.</p>
 {% else %}
 <p>Tell Auto Poster AI what source you want to monitor. This is for <b>new content</b>, not repeating the same message.</p>{% endif %}
 <section>
@@ -1082,18 +1082,18 @@ PAGES_PAGE = """
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Auto Poster AI · Facebook Pages</title>
 <style>
-:root{color-scheme:dark;font:16px -apple-system,system-ui,sans-serif}
-*{box-sizing:border-box}body{background:#101319;color:#f1f6fc;margin:0}
+:root{color-scheme:light;font:16px -apple-system,system-ui,sans-serif}
+*{box-sizing:border-box}body{background:#f7fafc;color:#0b1424;margin:0}
 main{max-width:720px;margin:auto;padding:20px 17px 60px}
-a{color:#c8f98a}h1{font-size:30px;letter-spacing:-1px}
-p,small{color:#aabbca;line-height:1.5}
-.card{background:#1c2835;border:1px solid #344758;padding:20px;border-radius:18px;margin:15px 0}
-.item{padding:14px 0;border-bottom:1px solid #3b4858;display:flex;align-items:center;gap:12px}
+a{color:#3a6b1f}h1{font-size:30px;letter-spacing:-1px}
+p,small{color:#50647b;line-height:1.5}
+.card{background:#ffffff;border:1px solid #d5dfe9;padding:20px;border-radius:18px;margin:15px 0}
+.item{padding:14px 0;border-bottom:1px solid #dae3ec;display:flex;align-items:center;gap:12px}
 .item:last-child{border:0}.item span{flex:1}.item small{display:block;font-size:12px}
 button,.action{font:inherit;display:inline-block;border:0;border-radius:11px;background:#c8f98a;color:#142018;padding:12px 18px;font-weight:750;cursor:pointer;text-decoration:none}
-button.remove{background:#374659;color:#f9e8e8;padding:10px}
+button.remove{background:#fff2ed;color:#7f3924;padding:10px}
 input[type=checkbox]{width:21px;height:21px;accent-color:#c8f98a}
-.tag{background:#394b59;padding:5px 9px;border-radius:35px;font-size:12px}
+.tag{background:#edf3f7;color:#23435c;padding:5px 9px;border-radius:35px;font-size:12px}
 </style></head><body><main>
 <a href="/">← Back to posts</a>
 <h1>Your Facebook Pages</h1>
@@ -1211,25 +1211,25 @@ def facebook_disconnect(page_id):
 CONTROL_PAGE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#101319"><link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#f7fafc"><link rel="manifest" href="/manifest.webmanifest">
 <title>Auto Poster AI · Control Center</title>
 <style>
-:root{color-scheme:dark;font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
-*{box-sizing:border-box}body{margin:0;background:#101319;color:#f3f7fa}
+:root{color-scheme:light;font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#f7fafc;color:#0b1424}
 main{max-width:700px;margin:auto;padding:20px 16px 80px}
-a{color:#bff88a}h1{letter-spacing:-.8px}h2{font-size:19px}
-p,small{color:#adbcc9;line-height:1.5}
-.card{background:#1e2835;padding:20px;border-radius:20px;border:1px solid #344455;margin:16px 0}
+a{color:#3a6b1f}h1{letter-spacing:-.8px}h2{font-size:19px}
+p,small{color:#50647b;line-height:1.5}
+.card{background:#ffffff;padding:20px;border-radius:20px;border:1px solid #d5dfe9;margin:16px 0}
 .row{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.row label{flex:1}.item{padding:12px 0;border-bottom:1px solid #3a4756}
+.row label{flex:1}.item{padding:12px 0;border-bottom:1px solid #dae3ec}
 .item:last-child{border:0}.item small{display:block}
 input[type=checkbox]{height:23px;width:23px;accent-color:#c8f98a}
-input[type=number],select{width:100%;padding:14px;background:#111923;color:white;border:1px solid #536274;border-radius:10px;margin:7px 0 12px;font:inherit}
+input[type=number],select{width:100%;padding:14px;background:#ffffff;color:#0b1424;border:1px solid #b6c7d8;border-radius:10px;margin:7px 0 12px;font:inherit}
 button{font:inherit;background:#c8f98a;border:0;color:#1b2c18;padding:15px;border-radius:12px;font-weight:750;width:100%;cursor:pointer}
-button.secondary{background:#2f4050;color:white}
+button.secondary{background:#edf3f7;color:#23435c}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.pill{font-size:12px;padding:6px 10px;border-radius:50px;background:#324458;color:#dbe9f7}
-.warn{background:#4c332e;color:#ffdfc3}
+.pill{font-size:12px;padding:6px 10px;border-radius:50px;background:#edf3f7;color:#23435c}
+.warn{background:#fff2ed;color:#7f3924}
 @media(max-width:390px){.grid{grid-template-columns:1fr}}
 </style></head><body><main>
 <p><a href="/">← Back to composer</a></p>
@@ -1302,7 +1302,7 @@ button.secondary{background:#2f4050;color:white}
 def manifest():
     return jsonify({"id": "/", "name": "Auto Poster AI", "short_name": "Auto Poster",
                     "scope": "/", "start_url": "/launch?source=installed", "display": "standalone",
-                    "background_color": "#0b1424", "theme_color": "#0b1424",
+                    "background_color": "#f7fafc", "theme_color": "#f7fafc",
                     "icons": [
                         {"src": "/static/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
                         {"src": "/static/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},

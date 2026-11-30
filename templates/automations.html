@@ -1,21 +1,21 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0b1220">
+<meta name="theme-color" content="#f7fafc">
 <link rel="manifest" href="/manifest.webmanifest">
 <title>Auto Poster AI · Automation Setup</title>
 <style>
-:root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;--bg:#0b1220;--card:#162639;--line:#385064;--text:#f2f7fc;--muted:#afc0d0;--green:#c8f68a}
-*{box-sizing:border-box}body{background:radial-gradient(circle at 95% 0%,#20455a80,transparent 40%),var(--bg);color:var(--text);margin:0;line-height:1.5}
-a{color:var(--green);text-decoration:none}a:hover{text-decoration:underline}.wrap{max-width:1120px;margin:auto;padding:24px 20px 90px}.header{display:flex;justify-content:space-between;gap:15px;align-items:center;margin:10px 0 31px}.brand{display:flex;gap:9px;align-items:center;font-weight:850;letter-spacing:-.4px;font-size:18px}.brand .mark{display:grid;place-items:center;background:#28415b;padding:10px;border-radius:12px;color:var(--green)}.nav{display:flex;gap:20px;font-size:13px;font-weight:650}.nav a{color:#bcd0df}
-h1{font-size:clamp(29px,4vw,42px);letter-spacing:-1.6px;line-height:1.14;margin:5px 0 8px}h2{font-size:20px;margin:0 0 8px}h3{font-size:16px;margin:0 0 7px}p{color:var(--muted);font-size:14px;line-height:1.6;margin:8px 0 18px}.eyebrow{font-size:11px;letter-spacing:1px;color:var(--green);font-weight:800;text-transform:uppercase}
+:root{color-scheme:light;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;--bg:#f7fafc;--card:#ffffff;--line:#d5dfe9;--text:#0b1424;--muted:#50647b;--green:#c8f68a}
+*{box-sizing:border-box}body{background:radial-gradient(circle at 95% 0%,#c5fb8633,transparent 40%),var(--bg);color:var(--text);margin:0;line-height:1.5}
+a{color:#3a6b1f;text-decoration:none}a:hover{text-decoration:underline}.wrap{max-width:1120px;margin:auto;padding:24px 20px 90px}.header{display:flex;justify-content:space-between;gap:15px;align-items:center;margin:10px 0 31px}.brand{display:flex;gap:9px;align-items:center;font-weight:850;letter-spacing:-.4px;font-size:18px}.brand .mark{display:grid;place-items:center;background:#edf3f7;padding:10px;border-radius:12px;color:#4c7a12}.nav{display:flex;gap:20px;font-size:13px;font-weight:650}.nav a{color:#324b63}
+h1{font-size:clamp(29px,4vw,42px);letter-spacing:-1.6px;line-height:1.14;margin:5px 0 8px}h2{font-size:20px;margin:0 0 8px}h3{font-size:16px;margin:0 0 7px}p{color:var(--muted);font-size:14px;line-height:1.6;margin:8px 0 18px}.eyebrow{font-size:11px;letter-spacing:1px;color:#4c7a12;font-weight:800;text-transform:uppercase}
 .grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:18px;align-items:start}
-.card{border:1px solid var(--line);border-radius:18px;padding:23px;background:linear-gradient(145deg,#1a2b40,#142033);margin:17px 0}
-label{display:block;font-size:13px;font-weight:700;margin:16px 0 6px}input,select,textarea{width:100%;padding:13px;border:1px solid #486076;background:#0b1829;color:white;border-radius:11px;font:inherit;font-size:14px}textarea{min-height:96px;resize:vertical}.hint{display:block;font-size:11px;color:#9db3c6;font-weight:400;margin-top:6px}
+.card{border:1px solid var(--line);border-radius:18px;padding:23px;background:#ffffff;margin:17px 0}
+label{display:block;font-size:13px;font-weight:700;margin:16px 0 6px}input,select,textarea{width:100%;padding:13px;border:1px solid #b6c7d8;background:#ffffff;color:#0b1424;border-radius:11px;font:inherit;font-size:14px}textarea{min-height:96px;resize:vertical}.hint{display:block;font-size:11px;color:#50647b;font-weight:400;margin-top:6px}
 .button,button{font:inherit;font-weight:800;font-size:13px;padding:12px 18px;min-height:44px;border-radius:10px;background:var(--green);color:#193119;border:0;cursor:pointer;display:inline-flex;gap:9px;align-items:center;justify-content:center;text-decoration:none}
-.button:hover{background:#dcffad;text-decoration:none}.outline{background:#26374b;color:#e7eef5;border:1px solid #52687d}.outline:hover{background:#33495c;text-decoration:none}.full{width:100%}
-.notice{display:flex;gap:13px;padding:16px;border:1px solid #667249;background:#29392d;border-radius:15px;margin:21px 0}.notice svg{color:var(--green)}.notice strong{font-size:14px}.notice p{margin:5px 0 0;font-size:12px}
-.plan{border:1px solid #3b5063;border-radius:14px;padding:17px;margin:14px 0;background:#16283c}.split{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.pill{font-size:11px;border-radius:30px;background:#35495d;color:#d6e7f5;padding:6px 10px;font-weight:750}.plan p{margin:7px 0;font-size:13px}.actions{display:flex;gap:8px;margin-top:13px;flex-wrap:wrap}.actions form{margin:0}.actions button{min-height:38px;padding:9px 12px}.empty{border:1px dashed #537086;border-radius:13px;padding:20px;font-size:13px;color:var(--muted);text-align:center}.footer{color:#8fa3b5;font-size:11px;margin-top:28px}
+.button:hover{background:#dcffad;text-decoration:none}.outline{background:#edf3f7;color:#23435c;border:1px solid #c6d5e1}.outline:hover{background:#e2ecf3;text-decoration:none}.full{width:100%}
+.notice{display:flex;gap:13px;padding:16px;border:1px solid #b6d8c3;background:#eaf7ee;border-radius:15px;margin:21px 0}.notice svg{color:#4c7a12}.notice strong{font-size:14px}.notice p{margin:5px 0 0;font-size:12px}
+.plan{border:1px solid #d5dfe9;border-radius:14px;padding:17px;margin:14px 0;background:#fbfcfe}.split{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.pill{font-size:11px;border-radius:30px;background:#edf3f7;color:#324b63;padding:6px 10px;font-weight:750}.plan p{margin:7px 0;font-size:13px}.actions{display:flex;gap:8px;margin-top:13px;flex-wrap:wrap}.actions form{margin:0}.actions button{min-height:38px;padding:9px 12px}.empty{border:1px dashed #b6c7d8;border-radius:13px;padding:20px;font-size:13px;color:var(--muted);text-align:center}.footer{color:#64798d;font-size:11px;margin-top:28px}
 @media(max-width:800px){.grid{grid-template-columns:1fr}.nav{gap:11px;flex-wrap:wrap}.card{padding:18px}.wrap{padding:16px 15px 70px}.header{align-items:flex-start}.header .brand{font-size:16px}}
 </style><link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png" sizes="180x180">
@@ -105,7 +105,7 @@ label{display:block;font-size:13px;font-weight:700;margin:16px 0 6px}input,selec
  {% else %}
  <div class="empty"><svg class="icon icon-lg"><use href="#ico-file"/></svg><p>No saved automations yet. Choose your content, destination and timing to create your first workflow.</p></div>
  {% endfor %}
- <div class="notice" style="background:#202c3d;border-color:#3e5970">
+ <div class="notice" style="background:#eef3f7;border-color:#d5dfe9">
   <svg class="icon icon-lg"><use href="#ico-lock"/></svg>
   <div><strong>How activation will work</strong><p>Review your content, connect the relevant accounts, and check the subscription requirements in Settings. You decide when to activate a supported workflow; subscribing alone never starts it.</p></div>
  </div>
