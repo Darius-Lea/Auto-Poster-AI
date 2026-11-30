@@ -41,6 +41,11 @@ standard (editing-standard-and-video-review.md):
     long — AAC priming and last-frame stretching — and an untrimmed
     concat duplicates tail frames at joints, landing later cuts
     ~0.1s late)
+  * AUTO PICKING v2: candidate windows are snapped to sentence
+    boundaries (never open/close mid-sentence) and scored with a
+    story-arc feature (narrative markers + first-person past-tense
+    sequences + a setup-to-payoff spread bonus); --top N renders
+    the N best non-overlapping moments as a batch of clips
   * STYLE REGISTERS (--style): 'standard' is the approved recipe,
     unchanged; 'bar' and 'minimal' vary EXPRESSION only (hook
     treatment, caption accent behaviour, attribution and end-card
@@ -61,7 +66,8 @@ standard (editing-standard-and-video-review.md):
 
 Usage:
   clip_engine.py INPUT [--start S --end E | --auto] [--duration 45]
-                 [--layout cutaway|split] [--hook "TEXT"] [--out PATH]
+                 [--top N] [--layout cutaway|split] [--hook "TEXT"]
+                 [--out PATH]
                  [--overlay IMG --overlay-at SECONDS
                   [--overlay-dur SECONDS] [--overlay-pos POS]]
                  [--style standard|bar|minimal|random] [--seed N]
@@ -75,7 +81,7 @@ stacks BOTH speakers of a two-panel source into fixed top/bottom panels
 of the 9:16 frame (each face-cropped into its own panel) and refuses
 single-speaker sources.
 """
-import argparse, json, math, os, random, re, shutil, subprocess, sys
+import argparse, copy, json, math, os, random, re, shutil, subprocess, sys
 import tempfile, time
 
 ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -199,6 +205,26 @@ CLAIM_WORDS = {'secret', 'truth', 'mistake', 'nobody', 'everybody', 'everyone',
 STORY_WORDS = {'started', 'began', 'went', 'turned', 'lost', 'failed',
                'broke', 'built', 'grew', 'quit', 'fired', 'bankrupt',
                'homeless', 'died', 'survived', 'escaped', 'became'}
+# narrative markers for the story-arc feature: phrases and single
+# words that signal an anecdote being told (a setup), as opposed to
+# a straight explainer line
+STORY_PHRASES = ('so yesterday', 'the other day', 'one time',
+                 'turns out', 'guess what', 'i noticed',
+                 'and then he', 'and then she', 'and then i',
+                 'and then we', 'back then', 'at first',
+                 'out of nowhere', 'all of a sudden',
+                 'long story short', 'remember when',
+                 'the first time', 'next thing i', 'next thing you')
+STORY_MARKER_WORDS = {'yesterday', 'noticed', 'suddenly', 'finally',
+                      'eventually', 'realized', 'realised', 'somehow'}
+# past-tense verbs for first-person narrative sequences ("I + verb"):
+# STORY_WORDS plus the common narrative verbs transcripts are full of
+PAST_VERBS = STORY_WORDS | {
+    'was', 'were', 'had', 'got', 'came', 'saw', 'found', 'thought',
+    'knew', 'felt', 'tried', 'wanted', 'needed', 'worked', 'lived',
+    'moved', 'called', 'met', 'left', 'kept', 'gave', 'paid',
+    'bought', 'sold', 'ran', 'sat', 'stood', 'walked', 'drove',
+    'flew', 'woke', 'learned', 'decided', 'asked', 'looked'}
 INTRO_WORDS = {'welcome', 'hello', 'introducing', 'episode', 'podcast',
                'sponsor', 'subscribe'}
 MONEY_RE = re.compile(r'(\$|dollars?|bucks|percent|%|revenue|profit|money|'
@@ -206,6 +232,48 @@ MONEY_RE = re.compile(r'(\$|dollars?|bucks|percent|%|revenue|profit|money|'
 
 def _tok(w):
     return w.lower().strip('.,!?;:"()')
+
+def _story_arc(low, span):
+    """Anecdote signal for a span (low = stripped tokens, span = the
+    word dicts). Three parts: narrative marker phrases (1.5 each,
+    max 3), single marker words (0.8 each, max 2), first-person
+    past-tense sequences ("I went", "we had" — 0.8 each, max 4),
+    plus a 3.0 arc bonus when narrative beats are SPREAD across the
+    window (an early beat at <=55% and a later beat at least 25% of
+    the window after it): a setup that pays off inside the same
+    window. This is what lets a story window beat a straight
+    explainer window of equal keyword strength."""
+    if len(low) < 8:
+        return 0.0
+    text = ' ' + ' '.join(low) + ' '
+    hits = []            # token indices of narrative beats
+    val = 0.0
+    phrase_hits = 0
+    for ph in STORY_PHRASES:
+        start = 0
+        while True:
+            k = text.find(' ' + ph + ' ', start)
+            if k < 0:
+                break
+            phrase_hits += 1
+            hits.append(text[:k].count(' '))
+            start = k + 1
+    val += min(phrase_hits, 3) * 1.5
+    val += min(sum(1 for t in low if t in STORY_MARKER_WORDS), 2) * 0.8
+    fp = 0
+    for k, t in enumerate(low):
+        if t in ('i', 'we') and any(u in PAST_VERBS
+                                    for u in low[k + 1:k + 3]):
+            fp += 1
+            hits.append(k)
+    val += min(fp, 4) * 0.8
+    if hits:
+        dur = max(span[-1]['e'] - span[0]['s'], 0.1)
+        pos = sorted({(span[min(h, len(span) - 1)]['s'] - span[0]['s']) / dur
+                      for h in hits})
+        if pos[0] <= 0.55 and pos[-1] - pos[0] >= 0.25:
+            val += 3.0
+    return round(val, 2)
 
 def score_span(span):
     """Transparent hook-strength score for a list of word dicts."""
@@ -220,6 +288,7 @@ def score_span(span):
     feats['superlatives'] = min(sum(t in SUPERLATIVES for t in low), 4) * 1.2
     feats['claims'] = min(sum(t in CLAIM_WORDS for t in low), 4) * 1.2
     feats['story'] = min(sum(t in STORY_WORDS for t in low), 3) * 1.6
+    feats['story_arc'] = _story_arc(low, span)
     feats['question'] = 2.0 if '?' in text else 0.0
     dur = span[-1]['e'] - span[0]['s']
     wps = len(span) / max(dur, 0.1)
@@ -240,9 +309,82 @@ def split_sentences(words):
         sents.append(cur)
     return sents
 
-def pick_window(words, target):
-    """Sliding windows over word boundaries; returns (candidates, chosen)."""
-    cands = []
+def sentence_index(words):
+    """Per-word sentence membership: (start_of, end_of) index lists.
+    A sentence ends at a word whose text ends in . ! or ? (the same
+    rule split_sentences uses); the final run of words counts as a
+    sentence even without terminal punctuation."""
+    n = len(words)
+    start_of = [0] * n
+    end_of = [n - 1] * n
+    bounds = []
+    s = 0
+    for k, w in enumerate(words):
+        if w['w'].rstrip().endswith(('.', '!', '?')):
+            bounds.append((s, k))
+            s = k + 1
+    if s < n:
+        bounds.append((s, n - 1))
+    for a, b in bounds:
+        for m in range(a, b + 1):
+            start_of[m] = a
+            end_of[m] = b
+    return start_of, end_of
+
+SNAP_MAX = 4.0   # seconds an auto window edge may travel to a sentence edge
+
+def snap_window(words, i, j, start_of, end_of, max_shift=SNAP_MAX):
+    """Move window [i, j] (word indices) so it starts on a sentence
+    start and ends on a sentence end. The start prefers extending
+    BACK to the start of the sentence it opens inside (keeps the
+    scored content, adds its setup); if that sentence start is more
+    than max_shift seconds away it shifts FORWARD to the next
+    sentence start instead. The end mirrors this (extend forward to
+    the sentence end first, then pull back to the previous sentence
+    end). If neither edge is within max_shift (one very long
+    sentence), the nearer boundary wins — an auto-picked window
+    NEVER opens or closes mid-sentence."""
+    n = len(words)
+    a = start_of[i]
+    back_dt = words[i]['s'] - words[a]['s']
+    nxt = end_of[i] + 1
+    fwd_dt = (words[nxt]['s'] - words[i]['s']) if nxt < n else None
+    if back_dt <= max_shift:
+        ni = a
+    elif fwd_dt is not None and fwd_dt <= max_shift:
+        ni = nxt
+    elif fwd_dt is not None and fwd_dt < back_dt:
+        ni = nxt
+    else:
+        ni = a
+    b = end_of[j]
+    fwd_dt_e = words[b]['e'] - words[j]['e']
+    prv = start_of[j] - 1
+    back_dt_e = (words[j]['e'] - words[prv]['e']) if prv >= 0 else None
+    if fwd_dt_e <= max_shift:
+        nj = b
+    elif back_dt_e is not None and back_dt_e <= max_shift:
+        nj = prv
+    elif back_dt_e is not None and back_dt_e < fwd_dt_e:
+        nj = prv
+    else:
+        nj = b
+    if nj <= ni:
+        # pathological collapse (window inside one short sentence):
+        # fall back to that whole sentence
+        ni = start_of[i]
+        nj = min(max(end_of[i], ni + 1), n - 1)
+    return ni, nj
+
+def _candidate_pool(words, target):
+    """All auto-pick candidates, best first. Raw sliding windows are
+    generated exactly as before, then each is SNAPPED to clean
+    sentence boundaries (see snap_window) and RE-SCORED on the
+    snapped span — the score describes what will actually be in the
+    clip. Windows that snap to the same span collapse to one entry.
+    Each candidate records its raw (pre-snap) start/end too."""
+    start_of, end_of = sentence_index(words)
+    pool, seen = [], set()
     n = len(words)
     for i in range(n):
         s = words[i]['s']
@@ -253,28 +395,67 @@ def pick_window(words, target):
         dur = span[-1]['e'] - s
         if dur < target * 0.75:
             continue
-        sc, feats = score_span(span)
-        # prefer ending exactly on a sentence boundary near the target
-        if abs(dur - target) <= target * 0.12:
+        ni, nj = snap_window(words, i, j, start_of, end_of)
+        if (ni, nj) in seen:
+            continue
+        seen.add((ni, nj))
+        sspan = words[ni:nj + 1]
+        sc, feats = score_span(sspan)
+        sdur = sspan[-1]['e'] - sspan[0]['s']
+        # prefer a duration close to the target (boundaries are
+        # already clean by construction, so this is purely length)
+        if abs(sdur - target) <= target * 0.12:
             sc += 0.8
-        cands.append({'i': i, 'j': j, 's': s, 'e': span[-1]['e'],
-                      'score': round(sc, 2), 'feats': feats, 'span': span})
+        pool.append({'i': ni, 'j': nj, 's': sspan[0]['s'],
+                     'e': sspan[-1]['e'], 'score': round(sc, 2),
+                     'feats': feats, 'span': sspan,
+                     'raw_s': s, 'raw_e': span[-1]['e'],
+                     'snapped': (ni, nj) != (i, j)})
         if words[-1]['e'] - s < target * 0.75:
             break
-    if not cands:
-        span = words
-        sc, feats = score_span(span)
-        cands = [{'i': 0, 'j': n - 1, 's': span[0]['s'], 'e': span[-1]['e'],
-                  'score': round(sc, 2), 'feats': feats, 'span': span}]
-    cands.sort(key=lambda c: -c['score'])
-    # de-duplicate near-identical windows for the top-3 printout
+    if not pool:
+        sc, feats = score_span(words)
+        pool = [{'i': 0, 'j': n - 1, 's': words[0]['s'],
+                 'e': words[-1]['e'], 'score': round(sc, 2),
+                 'feats': feats, 'span': words,
+                 'raw_s': words[0]['s'], 'raw_e': words[-1]['e'],
+                 'snapped': False}]
+    pool.sort(key=lambda c: -c['score'])
+    return pool
+
+def _display_top(pool):
+    """Top-3 printout selection: de-duplicate near-identical windows
+    (starts within 4s of each other), as before."""
     top, seen = [], []
-    for c in cands:
+    for c in pool:
         if all(abs(c['s'] - s0) > 4.0 for s0 in seen):
-            top.append(c); seen.append(c['s'])
+            top.append(c)
+            seen.append(c['s'])
         if len(top) == 3:
             break
-    return top, cands[0]
+    return top
+
+def pick_window(words, target):
+    """Sliding windows over word boundaries, snapped to sentence
+    boundaries; returns (top3_for_display, chosen)."""
+    pool = _candidate_pool(words, target)
+    return _display_top(pool), pool[0]
+
+def pick_top_windows(words, target, count):
+    """Batch selection: the `count` best NON-OVERLAPPING snapped
+    windows, best first. A candidate is skipped when its time range
+    overlaps an already-selected window. Returns (selected,
+    top3_for_display)."""
+    pool = _candidate_pool(words, target)
+    selected = []
+    for c in pool:
+        if len(selected) >= count:
+            break
+        if any(c['s'] < s0['e'] - 0.05 and s0['s'] < c['e'] - 0.05
+               for s0 in selected):
+            continue
+        selected.append(c)
+    return selected, _display_top(pool)
 
 def peak_sentence(span):
     sents = [s for s in split_sentences(span) if len(s) >= 4]
@@ -2322,6 +2503,11 @@ def main():
     ap.add_argument('--auto', action='store_true',
                     help='pick the strongest moment automatically')
     ap.add_argument('--duration', type=float, default=45.0)
+    ap.add_argument('--top', type=int, default=1, metavar='N',
+                    help='batch mode (auto-pick only): render the N '
+                         'best non-overlapping moments as separate '
+                         'clips, named <out>-1, <out>-2, ... Default '
+                         '1: the single best clip, exactly as before')
     ap.add_argument('--layout', choices=('cutaway', 'split'),
                     default='cutaway',
                     help="cutaway: full-frame speaker cuts (default). "
@@ -2380,6 +2566,8 @@ def main():
     ap.add_argument('--model', default='base.en')
     ap.add_argument('--keep-work', action='store_true')
     args = ap.parse_args()
+    if args.top < 1:
+        raise SystemExit('--top must be >= 1')
 
     out = args.out or os.path.join(
         os.getcwd(), re.sub(r'[^A-Za-z0-9]+', '-',
@@ -2418,48 +2606,49 @@ def main():
                              '{wrong_word: replacement}')
     ov_cues = (parse_captions_file(args.captions_file)
                if args.captions_file else None)
-    try:
-        src, title = ingest(args.input, workdir)
-        title = args.title or title
-        if title:
-            build['title'] = title
-        info = probe(src)
-        build['source'] = info
-        log(f"source {info['w']}x{info['h']} @{info['fps']:.1f}fps "
-            f"{info['dur']:.0f}s — {title!r}")
-        words = transcribe(src, workdir, args.model)
-        if corrections:
-            applied = apply_corrections(words, corrections)
-            build['corrections'] = {
-                'file': os.path.abspath(args.corrections),
-                'map': corrections, 'applied': applied}
-            log(f'corrections applied to transcript: {applied}')
+    def _raise_on_qa_fail(qa):
+        if qa is not None and qa['status'] == 'fail':
+            raise SystemExit(
+                'QA GATE FAILED: no fully-visible face during speech '
+                f"at clip times {qa['failures']} — the file was written "
+                'for inspection but is marked FAILED in its build log; '
+                'do not ship it')
 
+    def build_one(base_build, moment_sel, out, workdir):
+        """Render ONE clip: moment -> peak/hook -> framing -> pieces
+        -> join -> QA gate -> .srt + .build.json next to `out`, and
+        return the QA report (or None). This is the whole per-clip
+        pipeline the single-clip path always ran; batch mode calls
+        it once per selected moment with its own workdir and output
+        path. `base_build` is deep-copied so batch clips never
+        share build-log state."""
+        build = copy.deepcopy(base_build)
         # ---- moment
-        if args.start is not None:
-            ws = max(0.0, args.start)
-            we = args.end if args.end else ws + args.duration
+        if moment_sel['mode'] == 'explicit':
+            ws = max(0.0, moment_sel['ws'])
+            we = moment_sel['we'] if moment_sel['we'] else ws + args.duration
             span = [w for w in words if w['e'] > ws and w['s'] < we]
             if not span:
                 raise SystemExit('no speech inside the requested window')
             ws, we = span[0]['s'] - 0.05, span[-1]['e'] + 0.05
             build['moment'] = {'mode': 'explicit', 'start': ws, 'end': we}
         else:
-            top, chosen = pick_window(words, args.duration)
-            print('\n=== AUTO MOMENT — top candidates ===')
-            for c in top:
-                line = ' '.join(w['w'] for w in c['span'][:14])
-                print(f"  {c['s']:7.1f}s–{c['e']:7.1f}s  score {c['score']:6.2f}  "
-                      f"{line}...")
-            print('====================================\n')
+            chosen = moment_sel['chosen']
             span = chosen['span']
             ws, we = span[0]['s'] - 0.05, span[-1]['e'] + 0.05
             build['moment'] = {'mode': 'auto', 'start': ws, 'end': we,
                                'score': chosen['score'],
                                'features': chosen['feats'],
+                               'picker': 'v2: sentence-snapped + story_arc',
                                'candidates': [
                                    {'start': c['s'], 'end': c['e'],
-                                    'score': c['score']} for c in top]}
+                                    'score': c['score']}
+                                   for c in moment_sel['top']]}
+            if chosen.get('snapped'):
+                build['moment']['raw_start'] = round(chosen['raw_s'], 2)
+                build['moment']['raw_end'] = round(chosen['raw_e'], 2)
+            if moment_sel.get('batch'):
+                build['moment']['batch'] = moment_sel['batch']
         peak = peak_sentence(span)
         peak_line = ' '.join(w['w'] for w in peak)
         build['peak_line'] = peak_line
@@ -2683,13 +2872,77 @@ def main():
                         f"{' '.join(w for (w, _s, _e) in cwords)}\n\n")
         with open(os.path.splitext(out)[0] + '.build.json', 'w') as f:
             json.dump(build, f, indent=1, default=str)
-        if qa is not None and qa['status'] == 'fail':
-            raise SystemExit(
-                'QA GATE FAILED: no fully-visible face during speech '
-                f"at clip times {qa['failures']} — the file was written "
-                'for inspection but is marked FAILED in its build log; '
-                'do not ship it')
         log(f'DONE -> {out} (+ {srt_path}, build log)')
+        return qa
+
+    try:
+        src, title = ingest(args.input, workdir)
+        title = args.title or title
+        if title:
+            build['title'] = title
+        info = probe(src)
+        build['source'] = info
+        log(f"source {info['w']}x{info['h']} @{info['fps']:.1f}fps "
+            f"{info['dur']:.0f}s — {title!r}")
+        words = transcribe(src, workdir, args.model)
+        if corrections:
+            applied = apply_corrections(words, corrections)
+            build['corrections'] = {
+                'file': os.path.abspath(args.corrections),
+                'map': corrections, 'applied': applied}
+            log(f'corrections applied to transcript: {applied}')
+
+        # ---- dispatch: explicit window / single auto clip / batch
+        if args.start is not None:
+            if args.top != 1:
+                log('--top ignored: batch mode needs auto-picked '
+                    'moments (an explicit --start/--end was given)')
+            qa = build_one(build, {'mode': 'explicit',
+                                   'ws': args.start, 'we': args.end},
+                           out, workdir)
+            _raise_on_qa_fail(qa)
+        elif args.top > 1:
+            selected, top = pick_top_windows(words, args.duration,
+                                             args.top)
+            print(f'\n=== AUTO MOMENT — batch of {len(selected)} '
+                  'non-overlapping moments ===')
+            for k, c in enumerate(selected, 1):
+                line = ' '.join(w['w'] for w in c['span'][:14])
+                print(f"  #{k} {c['s']:7.1f}s–{c['e']:7.1f}s  "
+                      f"score {c['score']:6.2f}  {line}...")
+            print('====================================\n')
+            stem, ext = os.path.splitext(out)
+            fails = []
+            for k, c in enumerate(selected, 1):
+                o = f'{stem}-{k}{ext}'
+                wd = os.path.join(workdir, f'clip{k}')
+                os.makedirs(wd, exist_ok=True)
+                qa = build_one(build, {'mode': 'auto', 'chosen': c,
+                                       'top': top,
+                                       'batch': {'index': k,
+                                                 'of': len(selected)}},
+                               o, wd)
+                if qa is not None and qa['status'] == 'fail':
+                    fails.append((o, qa['failures']))
+            if fails:
+                raise SystemExit(
+                    'QA GATE FAILED for batch clips: '
+                    + '; '.join(f'{o} at clip times {f}'
+                                for o, f in fails)
+                    + ' — those files were written for inspection '
+                    'but are marked FAILED in their build logs; '
+                    'do not ship them')
+        else:
+            top, chosen = pick_window(words, args.duration)
+            print('\n=== AUTO MOMENT — top candidates ===')
+            for c in top:
+                line = ' '.join(w['w'] for w in c['span'][:14])
+                print(f"  {c['s']:7.1f}s–{c['e']:7.1f}s  score {c['score']:6.2f}  "
+                      f"{line}...")
+            print('====================================\n')
+            qa = build_one(build, {'mode': 'auto', 'chosen': chosen,
+                                   'top': top}, out, workdir)
+            _raise_on_qa_fail(qa)
     finally:
         if not args.keep_work:
             shutil.rmtree(workdir, ignore_errors=True)
