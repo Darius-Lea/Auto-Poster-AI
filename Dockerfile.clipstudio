@@ -1,0 +1,25 @@
+# Clip Studio web service (features/clip_studio/app/server.py).
+# Render's native Python runtime has no ffmpeg, and the clip engine shells
+# out to ffmpeg and ffprobe, so this service runs in Docker instead.
+# Base image matches the repo's existing worker Dockerfile.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1
+
+# ffmpeg provides both ffmpeg and ffprobe (the engine calls both).
+# libglib2.0-0 is needed by opencv-python-headless at import time.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements-clip.txt .
+RUN pip install --no-cache-dir -r requirements-clip.txt
+
+COPY . .
+
+# The server binds 0.0.0.0 on $PORT (Render assigns PORT; it defaults to
+# 8765 locally). On first start it downloads its own font and face-model
+# assets (see ensure_assets in features/clip_studio/engine/clip_engine.py).
+CMD ["python", "features/clip_studio/app/server.py"]
