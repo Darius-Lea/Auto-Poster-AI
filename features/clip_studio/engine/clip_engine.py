@@ -336,7 +336,7 @@ def split_sentences(words):
     return sentences
 
 
-def pick_window(words, target):
+def pick_window(words, target, *, batch_count=None):
     """Rank complete, bounded spoken moments; keep the CLI candidate contract.
 
     Candidate anchors are sentence/pause boundaries rather than every word.
@@ -441,6 +441,8 @@ def pick_window(words, target):
         raise SystemExit('No complete speech word fits inside the requested clip length.')
     candidates.sort(key=lambda candidate: (-candidate['score'],
         abs((candidate['e'] - candidate['s']) - target), candidate['s']))
+    if batch_count is not None:
+        return select_batch_windows(candidates, batch_count), candidates[0]
     top = []
     for candidate in candidates:
         if all(candidate['e'] <= selected['s'] or candidate['s'] >= selected['e']
@@ -449,6 +451,33 @@ def pick_window(words, target):
         if len(top) == 3:
             break
     return top, candidates[0]
+
+
+def select_batch_windows(candidates, count):
+    """Maximize distinct moments first, then maximize their combined score."""
+    from bisect import bisect_right
+    if type(count) is not int or not 1 <= count <= 4:
+        raise ValueError('A batch can contain one to four clips.')
+    ordered = sorted(candidates, key=lambda c: (c['e'], c['s'], -c['score']))
+    ends = [c['e'] for c in ordered]
+    # Table cells represent exactly k moments, allowing cardinality to win
+    # even when the best single moment straddles two good shorter moments.
+    impossible = (float('-inf'), ())
+    best = [[(0.0, ())] + [impossible] * count]
+    for i, candidate in enumerate(ordered):
+        previous = best[bisect_right(ends, candidate['s'], 0, i)]
+        row = best[-1][:]
+        for k in range(1, count + 1):
+            score, path = previous[k - 1]
+            score += candidate['score']
+            if score > row[k][0]:
+                row[k] = (score, path + (i,))
+        best.append(row)
+    for k in range(count, 0, -1):
+        if best[-1][k][1]:
+            selected = [ordered[index] for index in best[-1][k][1]]
+            return sorted(selected, key=lambda c: (-c['score'], c['s']))
+    return []
 
 
 def peak_sentence(span):
@@ -2608,6 +2637,8 @@ def main():
     ap.add_argument('--model', default=None,
                     help='Operator-provisioned model name (defaults to AUTOPOST_CLIP_MODEL or base.en); never downloads during a render')
     ap.add_argument('--keep-work', action='store_true')
+    ap.add_argument('--batch-plan', type=int, choices=range(1, 5), help=argparse.SUPPRESS)
+    ap.add_argument('--exact-window', action='store_true', help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     out = args.out or os.path.join(
@@ -2618,6 +2649,27 @@ def main():
     os.makedirs(runs_root, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix='clip-engine-', dir=runs_root)
     log(f'workdir {workdir}')
+    if args.batch_plan is not None:
+        try:
+            if args.out is None or os.environ.get('CLIP_STUDIO_LOCAL_ONLY') != 'true':
+                raise SystemExit('Batch planning requires a hosted local source and output.')
+            src, _ = ingest(args.input, workdir)
+            duration = probe(src)['dur']
+            if not math.isfinite(duration) or duration <= 0:
+                raise SystemExit('The source does not have a valid duration.')
+            words = transcribe(src, workdir, args.model)
+            # Ensure the final word timestamps cannot extend past the media.
+            words = [dict(w, e=min(duration, w['e'])) for w in words if w['s'] < duration]
+            # Automatic speech inference can occasionally yield zero-length
+            # tokens. Drop them so one invalid token cannot reject the source.
+            words = [w for w in words if w['e'] > w['s']]
+            selected, _ = pick_window(words, args.duration, batch_count=args.batch_plan)
+            with open(args.out, 'w', encoding='utf-8') as file:
+                json.dump({'words': words, 'windows': [{'start': c['s'], 'end': c['e'],
+                    'score': c['score']} for c in selected]}, file, ensure_ascii=False)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        return
     build = {'input': args.input, 'tool': 'clip-engine v1',
              'font_family': args.font_family, 'caption_size': args.caption_size,
              'caption_position': args.caption_position}
@@ -2677,7 +2729,16 @@ def main():
             span = [w for w in words if w['e'] > ws and w['s'] < we]
             if not span:
                 raise SystemExit('no speech inside the requested window')
-            ws, we = span[0]['s'] - 0.05, span[-1]['e'] + 0.05
+            if args.exact_window:
+                # Selected batch ranges already follow transcript boundaries.
+                # Do not expand each window into a neighbouring variant.
+                we = min(info['dur'], we)
+                span = [dict(w, s=max(ws, w['s']), e=min(we, w['e'])) for w in span
+                        if min(we, w['e']) > max(ws, w['s'])]
+                if not span:
+                    raise SystemExit('no speech inside the selected window')
+            else:
+                ws, we = span[0]['s'] - 0.05, span[-1]['e'] + 0.05
             build['moment'] = {'mode': 'explicit', 'start': ws, 'end': we}
         else:
             top, chosen = pick_window(words, args.duration)

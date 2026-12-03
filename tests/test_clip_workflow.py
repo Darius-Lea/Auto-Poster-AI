@@ -131,6 +131,59 @@ class ClipWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202, response.json)
         return response.json['job'], values
 
+    def test_link_import_once_then_deliver_four_private_options(self):
+        so = self.a.post('/clips/jobs', data={
+            '_csrf': self.csrf, 'permission_confirmed': 'yes', 'clip_count': '4',
+            'duration': '30', 'video_url': 'https://cdn.example.org/video.mp4?token=fixture-secret'})
+        self.assertEqual(so.status_code, 202, so.json)
+        self.assertEqual(so.json['job']['status'], 'import_queued')
+        identifier = so.json['job']['id']
+        prefix = '/clips/jobs/' + identifier
+        def importer(url, destination, **kwargs):
+            Path(destination).write_bytes(b'imported source')
+            return {'extension':'.mp4', 'duration':180}
+        def batch(source, options, output, **kwargs):
+            self.assertEqual(Path(source).read_bytes(), b'imported source')
+            self.assertEqual(kwargs['count'], 4)
+            self.assertNotIn('video_url', options)
+            results = []
+            for index in range(1, 5):
+                result = self.renderer(source, options, Path(output)/str(index))
+                result['summary']['moment'] = {'start':(index-1)*32, 'end':(index-1)*32+30}
+                results.append(result)
+            return results
+        with patch('video_sources.import_video_dispatch', side_effect=importer) as imported, \
+             patch('features.clip_studio.render_clip_batch', side_effect=batch) as rendered:
+            self.assertTrue(clips.process_next_job())
+            self.assertTrue(clips.process_next_job())
+            self.assertFalse(clips.process_next_job())
+        imported.assert_called_once()
+        rendered.assert_called_once()
+        job = self.a.get('/clips/jobs').json['jobs'][0]
+        self.assertEqual(job['status'], 'ready')
+        self.assertEqual(job['downloads'], {})
+        self.assertEqual([v['number'] for v in job['variants']], [1,2,3,4])
+        self.assertEqual([v['summary']['moment']['start'] for v in job['variants']], [0,32,64,96])
+        self.assertNotIn('fixture-secret', json.dumps(job))
+        for variant in job['variants']:
+            for url in variant['downloads'].values():
+                response = self.a.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                response.close()
+                self.assertEqual(self.b.get(url).status_code, 404)
+        self.assertEqual(self.a.get(prefix+'/variants/5/mp4').status_code, 404)
+        self.assertEqual(self.a.get(prefix+'/download/mp4').status_code, 404)
+        self.assertEqual(self.a.post(prefix+'/publish', data={'_csrf':self.csrf}).status_code, 409)
+
+    def test_invalid_clip_count_and_batch_manual_rejected(self):
+        for values in ({'clip_count':'20'}, {'clip_count':'4', 'mode':'manual'}):
+            response = self.a.post('/clips/jobs', data={
+                '_csrf':self.csrf, 'permission_confirmed':'yes',
+                'video': (io.BytesIO(b'fixture'), 'video.mp4'), **values})
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.a.get('/clips/jobs').json['jobs'], [])
+
     def test_pasted_link_is_background_work_and_never_exposes_signed_source(self):
         with patch('video_sources.import_video', side_effect=AssertionError('request downloaded media')):
             identifier = self.queue_link()

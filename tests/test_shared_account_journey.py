@@ -62,16 +62,31 @@ class SharedAccountJourneyTests(unittest.TestCase):
         self.assertEqual(client.post('/login', data={'password':'unknown'}).status_code, 503)
 
     def test_homepage_leads_with_a_working_plan_when_video_is_unavailable(self):
+        import re
         import clip_studio_web
-        from bs4 import BeautifulSoup
-        client=self.web.app.test_client()
-        with patch.object(clip_studio_web,'renderer_readiness',return_value={'ready':False}),patch('app_mvp.preview_mode',return_value=False):
-            page=BeautifulSoup(client.get('/welcome').data,'html.parser')
-            self.assertEqual(page.select_one('.hero .actions a')['href'],'/launch')
-            self.assertIsNone(page.select_one('.hero a[href="/clips"]'))
-        with patch.object(clip_studio_web,'renderer_readiness',return_value={'ready':True}),patch('app_mvp.preview_mode',return_value=False):
-            page=BeautifulSoup(client.get('/welcome').data,'html.parser')
-            self.assertEqual(page.select_one('.hero .actions a')['href'],'/clips')
+
+        client = self.web.app.test_client()
+
+        def hero(page):
+            return page.get_data(as_text=True).split('<section class="hero"', 1)[1].split('</section>', 1)[0]
+
+        def actions(markup):
+            return re.findall(r'<a\b[^>]*\bhref="([^"]+)"',
+                              markup.split('<div class="actions">', 1)[1].split('</div>', 1)[0])
+
+        with patch.object(clip_studio_web, 'renderer_readiness', return_value={'ready': False}), patch('app_mvp.preview_mode', return_value=False):
+            page = hero(client.get('/welcome'))
+            self.assertEqual(actions(page), ['/launch', '/clips/example'])
+            self.assertNotIn('href="/clips"', page)
+        with patch.object(clip_studio_web, 'renderer_readiness', return_value={'ready': True}), patch('app_mvp.preview_mode', return_value=False):
+            response = client.get('/welcome')
+            page = hero(response)
+            self.assertEqual(actions(page), ['/clips', '/clips/example'])
+            for step in ('Choose a video', 'Make clips', 'Watch and save'):
+                self.assertIn(f'<strong>{step}</strong>', page)
+            self.assertIn(b'class="skip" href="#main-content"', response.data)
+            self.assertIn(b'<main id="main-content"', response.data)
+            self.assertNotIn(b'publishing-orbit.png', response.data)
 
     def test_missing_confirmation_service_offers_working_next_steps(self):
         client=self.register()

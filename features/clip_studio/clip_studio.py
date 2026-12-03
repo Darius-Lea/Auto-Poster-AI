@@ -31,6 +31,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import date
@@ -98,6 +99,43 @@ def summarize(build: Optional[dict]) -> Optional[dict]:
         "caption_size": build.get("caption_size"),
         "caption_position": build.get("caption_position"),
     }
+
+
+def _launch_engine(cmd, out_dir, timeout, local_only):
+    log_path = os.path.join(out_dir, "engine.log")
+    log.info("Clip Studio render: %s", " ".join(cmd))
+    env = dict(os.environ)
+    private_work = None
+    if local_only:
+        env["CLIP_STUDIO_LOCAL_ONLY"] = "true"
+        private_work = os.path.join(out_dir, 'work')
+        os.makedirs(private_work, mode=0o700, exist_ok=True)
+        os.chmod(private_work, 0o700)
+        env['CLIP_STUDIO_WORK_ROOT'] = private_work
+    with open(log_path, "w", encoding="utf-8") as logf:
+        logf.write("$ " + " ".join(cmd) + "\n\n")
+        logf.flush()
+        try:
+            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
+                                    cwd=out_dir, env=env,
+                                    start_new_session=(os.name == "posix"))
+            try:
+                proc.wait(timeout=float(timeout))
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+                proc.wait()
+                raise ClipStudioError("The clip exceeded the render time limit. Try a shorter source or clip.")
+        except OSError as exc:
+            raise ClipStudioError("The clip engine could not start.") from exc
+        finally:
+            if private_work:
+                # Timeout kills the engine before its finally can run.
+                # Its audio/frames must still be cleaned inside this job.
+                shutil.rmtree(private_work, ignore_errors=True)
+    return proc.returncode, log_path
 
 
 def render_clip(source: str, options: Optional[dict] = None,
@@ -177,6 +215,8 @@ def render_clip(source: str, options: Optional[dict] = None,
             cmd += ["--duration", str(options.get("duration") or 45)]
     else:
         cmd += ["--auto", "--duration", str(options.get("duration") or 45)]
+    if options.get("_exact_window"):
+        cmd.append("--exact-window")
     cmd += ["--layout", options.get("layout") or "cutaway"]
     cmd += ["--style", options.get("style") or "standard"]
     for key in typography:
@@ -211,39 +251,7 @@ def render_clip(source: str, options: Optional[dict] = None,
         if options.get("overlay_w") is not None:
             cmd += ["--overlay-w", str(options["overlay_w"])]
 
-    log_path = os.path.join(out_dir, "engine.log")
-    log.info("Clip Studio render: %s", " ".join(cmd))
-    env = dict(os.environ)
-    private_work = None
-    if local_only:
-        env["CLIP_STUDIO_LOCAL_ONLY"] = "true"
-        private_work = os.path.join(out_dir, 'work')
-        os.makedirs(private_work, mode=0o700, exist_ok=True)
-        os.chmod(private_work, 0o700)
-        env['CLIP_STUDIO_WORK_ROOT'] = private_work
-    with open(log_path, "w", encoding="utf-8") as logf:
-        logf.write("$ " + " ".join(cmd) + "\n\n")
-        logf.flush()
-        try:
-            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
-                                    cwd=out_dir, env=env,
-                                    start_new_session=(os.name == "posix"))
-            try:
-                proc.wait(timeout=float(timeout))
-            except subprocess.TimeoutExpired:
-                if os.name == "posix":
-                    os.killpg(proc.pid, signal.SIGKILL)
-                else:
-                    proc.kill()
-                proc.wait()
-                raise ClipStudioError("The clip exceeded the render time limit. Try a shorter source or clip.")
-        except OSError as exc:
-            raise ClipStudioError("The clip engine could not start.") from exc
-        finally:
-            if private_work:
-                # Timeout kills the engine before its finally can run.
-                # Its audio/frames must still be cleaned inside this job.
-                shutil.rmtree(private_work, ignore_errors=True)
+    exit_code, log_path = _launch_engine(cmd, out_dir, timeout, local_only)
     build = None
     build_json = os.path.splitext(out)[0] + ".build.json"
     if os.path.isfile(build_json):
@@ -254,7 +262,7 @@ def render_clip(source: str, options: Optional[dict] = None,
             build = None
     qa_status = ((build or {}).get("qa_gate") or {}).get("status")
     debug_failure = bool(options.get("allow_qa_fail") and qa_status == "fail")
-    if (proc.returncode != 0 and not debug_failure) or build is None:
+    if (exit_code != 0 and not debug_failure) or build is None:
         tail = ""
         try:
             with open(log_path, encoding="utf-8") as fh:
@@ -262,7 +270,7 @@ def render_clip(source: str, options: Optional[dict] = None,
         except OSError:
             pass
         raise ClipStudioError(
-            f"Clip engine failed (exit {proc.returncode}); see {log_path}\n{tail}")
+            f"Clip engine failed (exit {exit_code}); see {log_path}\n{tail}")
     summary = summarize(build)
     if summary["qa_status"] != "pass" and not debug_failure:
         raise ClipStudioError(
@@ -279,6 +287,101 @@ def render_clip(source: str, options: Optional[dict] = None,
         "build": build,
         "summary": summary,
     }
+
+
+def render_clip_batch(source: str, options: dict, out_dir: str,
+                      count: int = 4, timeout: float = 1800) -> list[dict]:
+    """Render up to four different moments from a single, already imported file.
+
+    Planning and rendering share one deadline and use the same local-only
+    media process restrictions. Failed variants are never made available.
+    This helper does not publish or upload any output.
+    """
+    if type(count) is not int or not 1 <= count <= 4:
+        raise ClipStudioError("Choose between one and four clip versions.")
+    if not isinstance(source, str) or not source.strip() or "://" in source:
+        raise ClipStudioError("Batch renders require an already imported local video.")
+    source = os.path.abspath(os.path.expanduser(source))
+    if not os.path.isfile(source):
+        raise ClipStudioError("The source video file is missing.")
+    style = dict(options or {})
+    try:
+        duration = float(style.get("duration", 45))
+        timeout = float(timeout)
+        if not math.isfinite(duration) or not 15 <= duration <= 60:
+            raise ValueError
+        if not math.isfinite(timeout) or not 1 <= timeout <= 14400:
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise ClipStudioError("Choose a valid clip length and batch timeout.") from exc
+    deadline = time.monotonic() + timeout
+    out_dir = os.path.abspath(out_dir)
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    results = []
+    # Only fully validated outputs leave the private temporary directory.
+    with tempfile.TemporaryDirectory(prefix=".clip-batch-", dir=out_dir) as scratch:
+        plan_file = os.path.join(scratch, "plan.json")
+        cmd = [sys.executable, ENGINE_PY, source, "--batch-plan", str(count),
+               "--duration", str(duration), "--out", plan_file]
+        limit = deadline - time.monotonic()
+        if limit <= 0:
+            raise ClipStudioError("The batch exceeded its time limit.")
+        exit_code, _ = _launch_engine(cmd, scratch, limit, True)
+        if exit_code != 0:
+            raise ClipStudioError("The video could not be transcribed or no usable moments were found.")
+        try:
+            if os.path.getsize(plan_file) > 20 * 1024 * 1024:
+                raise ValueError("The transcript exceeds its storage limit.")
+            with open(plan_file, encoding="utf-8") as file:
+                plan = json.load(file)
+            windows, words = plan["windows"], plan["words"]
+            if not isinstance(windows, list) or not 1 <= len(windows) <= count:
+                raise ValueError("No valid clip windows.")
+            if not isinstance(words, list) or not 1 <= len(words) <= 100000:
+                raise ValueError("No valid transcript.")
+            selected = []
+            for window in windows:
+                start, end = float(window["start"]), float(window["end"])
+                if (not math.isfinite(start) or not math.isfinite(end)
+                        or start < 0 or not 0 < end - start <= duration + 1e-8
+                        or any(end > a and start < b for a, b in selected)):
+                    raise ValueError("Invalid clip window.")
+                selected.append((start, end))
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            raise ClipStudioError("The video did not produce a usable clip plan.") from exc
+        transcript = os.path.join(scratch, "source.transcript.json")
+        with open(transcript, "w", encoding="utf-8") as file:
+            json.dump(words, file, ensure_ascii=False)
+        for key in ("start", "end", "transcript_file", "captions_file",
+                    "allow_qa_fail", "_exact_window"):
+            style.pop(key, None)
+        for index, (start, end) in enumerate(selected, 1):
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                break
+            candidate_path = os.path.join(scratch, str(index))
+            try:
+                result = render_clip(source, {**style, "start": start, "end": end,
+                                              "transcript_file": transcript,
+                                              "_exact_window": True},
+                                     out_dir=candidate_path, local_only=True,
+                                     timeout=remaining)
+                if (result.get("summary", {}).get("qa_status") != "pass"
+                        or not all(os.path.isfile(result[key]) and os.path.getsize(result[key]) > 0
+                                   for key in ("clip", "srt", "transcript", "build_json"))):
+                    raise ClipStudioError("The version did not pass quality checks.")
+            except ClipStudioError:
+                shutil.rmtree(candidate_path, ignore_errors=True)
+                continue
+            final_path = os.path.join(out_dir, str(len(results) + 1))
+            os.rename(candidate_path, final_path)
+            # The normal adapter result contains absolute artifact paths.
+            for key in ("clip", "srt", "transcript", "build_json"):
+                result[key] = os.path.join(final_path, os.path.basename(result[key]))
+            results.append(result)
+    if not results:
+        raise ClipStudioError("No version passed quality checks before the batch time limit.")
+    return results
 
 
 def build_caption_text(build: Optional[dict] = None,

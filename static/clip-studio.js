@@ -49,9 +49,20 @@
   });
   let polling = false;
   const mode = form.querySelector('[name="mode"]');
-  mode.addEventListener('change', () => {
+  const clipCount = form.querySelector('[name="clip_count"]');
+  const submit = document.getElementById('clip-submit');
+  function setClipControls() {
     const label = document.getElementById('clip-start-label');
     label.hidden = mode.value !== 'manual'; label.style.display = label.hidden ? 'none' : '';
+    submit.textContent = clipCount.value === '4' ? 'Make my clips' : 'Make my clip';
+  }
+  mode.addEventListener('change', () => {
+    if (mode.value === 'manual') clipCount.value = '1';
+    setClipControls();
+  });
+  clipCount.addEventListener('change', () => {
+    if (clipCount.value === '4') mode.value = 'auto';
+    setClipControls();
   });
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -62,7 +73,7 @@
   async function request(url, options = {}) {
     const response = await fetch(url, {credentials: 'same-origin', ...options});
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || (response.status === 401 ? 'Sign in again to see your clips.' : 'We could not complete that request. Please try again.'));
+    if (!response.ok) throw new Error(data.error || data.message || (response.status === 401 ? 'Sign in again to see your clips.' : 'We could not complete that request. Please try again.'));
     return data;
   }
   async function action(url, values = {}) {
@@ -71,18 +82,56 @@
     Object.entries(values).forEach(([key, value]) => data.set(key, value));
     return request(url, {method: 'POST', body: data});
   }
+  function showVariants(card, variants) {
+    const picker = element('select');
+    const label = labeled(card, 'Choose a clip to watch', picker);
+    const preview = element('video');
+    preview.controls = true; preview.playsInline = true; preview.preload = 'metadata';
+    preview.style.cssText = 'display:block;max-width:100%;max-height:480px;width:auto;margin:1rem auto';
+    const title = element('p'); title.setAttribute('aria-live', 'polite');
+    const links = element('div', '', 'actions');
+    const videoLink = element('a', 'Download this video', 'studio-button');
+    const captionsLink = element('a', 'Download captions', 'studio-button secondary');
+    links.append(videoLink, captionsLink);
+    for (const clip of variants) {
+      const source = clip.summary.moment || {};
+      const at = Number(source.start);
+      const where = Number.isFinite(at) ? ' · ' + Math.floor(at / 60) + ':' + String(Math.floor(at % 60)).padStart(2, '0') + ' into your video' : '';
+      const option = element('option', 'Clip ' + clip.number + where);
+      option.value = String(clip.number);
+      label.append(option);
+    }
+    function select() {
+      const clip = variants.find(option => String(option.number) === picker.value);
+      if (!clip) return;
+      preview.src = clip.downloads.mp4;
+      preview.setAttribute('aria-label', 'Clip ' + clip.number);
+      title.textContent = clip.summary.hook || '';
+      videoLink.href = clip.downloads.mp4 + '?attachment=1';
+      captionsLink.href = clip.downloads.srt + '?attachment=1';
+    }
+    picker.addEventListener('change', select);
+    card.append(preview, title, links);
+    select();
+  }
   function showJob(job) {
     const existing = cards.get(job.id);
     const signature = JSON.stringify([job.status, job.error]);
     if (existing && existing.signature === signature) return;
     const card = element('article', '', 'studio-card');
-    card.append(element('h3', job.options.title || 'Your video clip'));
+    const batch = job.options.clip_count === 4;
+    card.append(element('h3', job.options.title || (batch ? 'Your clip options' : 'Your video clip')));
     const names = {uploading: 'Uploading', import_queued:'Waiting to import your video', importing:'Importing your video link', queued: 'Waiting for the renderer', rendering: 'Transcribing and rendering — this may take several minutes', ready: 'Ready for your review', failed: 'Could not finish this clip'};
     card.append(element('p', names[job.status] || job.status, 'status'));
     if (job.error) card.append(element('p', job.error));
-    if (job.status === 'ready') {
+    if (job.status === 'ready' && batch) {
+      const variants = job.variants || [];
+      const count = variants.length;
+      card.append(element('p', count < 4 ? count + (count === 1 ? ' clip met' : ' clips met') + ' our video checks. Try a longer video if you want more choices.' : 'Four different moments. Watch them and save your favorite.'));
+      if (count) showVariants(card, variants);
+    } else if (job.status === 'ready') {
       const video = element('video');
-      video.controls = true; video.preload = 'metadata';
+      video.controls = true; video.playsInline = true; video.preload = 'metadata';
       video.src = job.downloads.mp4;
       video.style.cssText = 'display:block;max-width:100%;max-height:480px;width:auto;margin:1rem auto';
       card.append(video);
@@ -138,9 +187,9 @@
       edit.append(load, text, revise); card.append(edit);
     }
     if (!['uploading', 'rendering','importing'].includes(job.status)) {
-      const remove = element('button', 'Delete clip and source', 'secondary'); remove.type = 'button';
+      const remove = element('button', batch ? 'Delete all clips and source' : 'Delete clip and source', 'secondary'); remove.type = 'button';
       remove.addEventListener('click', async () => {
-        if (!window.confirm('Delete this clip and its source video? This cannot be undone.')) return;
+        if (!window.confirm(batch ? 'Delete all these clip options and their source video? This cannot be undone.' : 'Delete this clip and its source video? This cannot be undone.')) return;
         remove.disabled = true;
         try {
           await action('/clips/jobs/' + job.id + '/delete');
@@ -175,7 +224,7 @@
       const body=new FormData(form);
       if(sourceMode?.value==='upload')body.delete('video_url');else body.delete('video');
       await request('/clips/jobs', {method: 'POST', body});
-      status.textContent = 'Your clip is queued. You can leave and return while it renders.';
+      status.textContent = clipCount.value === '4' ? 'Your video is queued. You can leave and come back for your clips.' : 'Your clip is queued. You can leave and come back while it renders.';
       form.querySelector('[name="video"]').value = '';
       await refresh();
     } catch (error) { status.textContent = error.message; }

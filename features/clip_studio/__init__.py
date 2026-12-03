@@ -10,5 +10,6 @@ from features.clip_studio.clip_studio import (  # noqa: F401
     queue_clip_for_publishing,
     render_and_queue,
     render_clip,
+    render_clip_batch,
     summarize,
 )

@@ -132,10 +132,21 @@ def _owned(identifier, workspace):
 
 
 def _public(row):
-    return {'id': row['id'], 'status': row['status'], 'created': row['created'],
-            'error': row['error'], 'options': json.loads(row['options_json']),
-            'summary': json.loads(row['summary_json']),
-            'downloads': {kind: '/clips/jobs/' + row['id'] + '/download/' + kind for kind in ('mp4', 'srt', 'json')} if row['status'] == 'ready' else {}}
+    identifier = row['id']
+    options = json.loads(row['options_json'])
+    summary = json.loads(row['summary_json'])
+    ready = row['status'] == 'ready'
+    batch = options.get('clip_count', 1) == 4
+    def downloads(prefix):
+        return {kind: prefix + '/' + kind for kind in ('mp4', 'srt', 'json')}
+    variants = []
+    if ready and batch:
+        for index, clip in enumerate(summary.get('variants', [])[:4], 1):
+            variants.append({'number': index, 'summary': clip,
+                             'downloads': downloads(f'/clips/jobs/{identifier}/variants/{index}')})
+    return {'id': identifier, 'status': row['status'], 'created': row['created'],
+            'error': row['error'], 'options': options, 'summary': summary, 'variants': variants,
+            'downloads': downloads(f'/clips/jobs/{identifier}/download') if ready and not batch else {}}
 
 
 def probe_source(path):
@@ -180,6 +191,11 @@ def _options(form):
     if not math.isfinite(duration) or not 15 <= duration <= 60 or not math.isfinite(start) or start < 0:
         raise ValueError('Choose a clip between 15 and 60 seconds and a nonnegative start time.')
     mode = form.get('mode', 'auto')
+    quantity = form.get('clip_count', '1')
+    if quantity not in ('1', '4'):
+        raise ValueError('Choose one clip or up to four different clips.')
+    if quantity == '4' and mode != 'auto':
+        raise ValueError('For four different clips, let Clip Studio pick the moments.')
     layout = form.get('layout', 'cutaway')
     design = _typography(form)
     if mode not in ('auto', 'manual') or layout not in ('cutaway', 'split'):
@@ -194,6 +210,8 @@ def _options(form):
         raise ValueError('Keep the title under 100 characters and hook under 160, on one line.')
     options = {'duration': duration, 'layout': layout, **design, 'title': title or brand_name, 'hook': hook,
                'brand_name': brand_name or title or 'Your video', 'accent': accent.upper()}
+    if quantity == '4':
+        options['clip_count'] = 4
     if mode == 'manual':
         options.update(start=start, end=start + duration)
     return options
@@ -210,12 +228,12 @@ def _reserve(workspace, extension, options, source_duration=0, revision=0, sourc
             if not account or not account['email_verified']:
                 raise PermissionError('Sign in to a confirmed account before rendering a clip.')
         if c.execute("SELECT COUNT(*) FROM clip_jobs WHERE workspace_id=? AND status IN ('uploading','import_queued','importing','queued','rendering')", (workspace,)).fetchone()[0] >= 2:
-            raise PermissionError('You already have two clips waiting or rendering. Wait for one to finish.')
+            raise PermissionError('You already have two clip requests waiting or rendering. Wait for one to finish.')
         if c.execute("SELECT COUNT(*) FROM clip_jobs WHERE status IN ('uploading','import_queued','importing','queued','rendering')").fetchone()[0] >= 10:
             raise PermissionError('The renderer is busy. Try again after a clip finishes.')
         usage = c.execute('SELECT count FROM clip_daily_usage WHERE workspace_id=? AND day=?', (workspace, day)).fetchone()
         if usage and usage['count'] >= 3:
-            raise PermissionError('You have used today’s three clip renders. You can still download or delete completed clips.')
+            raise PermissionError('You have used today’s three Clip Studio requests. You can still download or delete completed clips.')
         c.execute('INSERT INTO clip_jobs(id,workspace_id,status,created,updated,source_ext,source_duration,options_json,caption_revision,source_url) VALUES(?,?,?,?,?,?,?,?,?,?)',
                   (identifier, workspace, 'uploading', now, now, extension, source_duration, json.dumps(options), revision, source_url))
         c.execute('INSERT INTO clip_daily_usage VALUES(?,?,1) ON CONFLICT(workspace_id,day) DO UPDATE SET count=count+1', (workspace, day))
@@ -299,7 +317,7 @@ def check_source():
             video_sources.validate_video_url(candidate)
     except ValueError as exc:
         return jsonify(valid=False,kind='unsupported',import_available=False,
-                       render_available=False,message=str(exc)),400
+                       render_available=False,message=str(exc),error=str(exc)),400
     capabilities=video_sources.capabilities()
     imports=bool(capabilities.get('direct_video') and (kind!='youtube' or capabilities.get('youtube')))
     unavailable=_can_render()
@@ -388,12 +406,28 @@ def download(identifier, kind):
     row = _owned(identifier, actor())
     if row['status'] != 'ready' or kind not in ('mp4', 'srt', 'json'):
         abort(404)
+    if json.loads(row['options_json']).get('clip_count') == 4:
+        abort(404)
+    return _send_clip_file(job_dir(identifier) / 'output', kind, 'auto-poster-clip')
+
+
+@clip_bp.route('/clips/jobs/<identifier>/variants/<int:index>/<kind>')
+def download_variant(identifier, index, kind):
+    row = _owned(identifier, actor())
+    if (row['status'] != 'ready' or json.loads(row['options_json']).get('clip_count') != 4
+            or not 1 <= index <= min(4, len(json.loads(row['summary_json']).get('variants', [])))
+            or kind not in ('mp4', 'srt', 'json')):
+        abort(404)
+    return _send_clip_file(job_dir(identifier) / 'output' / str(index), kind, f'auto-poster-clip-{index}')
+
+
+def _send_clip_file(folder, kind, name):
     filename = 'summary.json' if kind == 'json' else 'clip.' + kind
-    path = job_dir(identifier) / 'output' / filename
+    path = folder / filename
     if not path.is_file() or path.is_symlink():
         abort(404)
     return send_file(path, mimetype={'mp4':'video/mp4','srt':'text/plain; charset=utf-8','json':'application/json'}[kind],
-                     as_attachment=kind != 'mp4' or request.args.get('attachment') == '1', download_name='auto-poster-clip.' + kind, conditional=True)
+                     as_attachment=kind != 'mp4' or request.args.get('attachment') == '1', download_name=name + '.' + kind, conditional=True)
 
 
 def _validate_captions(text, duration):
@@ -471,6 +505,8 @@ def revise_style(identifier):
     parent = _owned(identifier, workspace)
     if parent['status'] != 'ready':
         return jsonify(error='Wait for the first clip to finish before editing its design.'), 409
+    if json.loads(parent['options_json']).get('clip_count') == 4:
+        return jsonify(error='Download a favorite from these options. Design revisions are available for single clips.'), 409
     if request.form.get('confirmed') != 'yes':
         return jsonify(error='Confirm the design changes before making a revised clip.'), 400
     try:
@@ -512,6 +548,8 @@ def captions(identifier):
     if parent['status'] != 'ready':
         return jsonify(error='Wait for the first clip to finish before editing captions.'), 409
     options = json.loads(parent['options_json'])
+    if options.get('clip_count') == 4:
+        return jsonify(error='Download a favorite from these options. Caption revisions are available for single clips.'), 409
     summary = json.loads(parent['summary_json'])
     moment = summary.get('moment') or {}
     child = None
@@ -645,20 +683,40 @@ def process_next_job():
         if row['caption_revision']:
             options['captions_file'] = str(folder / 'edited.srt')
             options['transcript_file'] = str(folder / 'transcript.json')
-        result = render_clip(str(folder / ('source' + row['source_ext'])), options,
-                             out_dir=str(folder / 'output'), out_name='clip.mp4', local_only=True, timeout=1800)
         output = folder / 'output'
-        if (result.get('summary') or {}).get('qa_status') != 'pass' or not all((output / name).is_file() for name in ('clip.mp4','clip.srt','clip.transcript.json')):
-            raise ValueError('The clip did not pass its output checks.')
-        # Never expose raw build logs, source paths, provider details or local files.
-        summary = {key: (result.get('summary') or {}).get(key) for key in ('hook','peak_line','loudness_lufs','true_peak_dbtp','qa_status','style','brand','moment','font_family','caption_size','caption_position')}
-        (output / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+        source = str(folder / ('source' + row['source_ext']))
+        if options.pop('clip_count', 1) == 4:
+            from features.clip_studio import render_clip_batch
+            results = render_clip_batch(source, options, str(output), count=4, timeout=1800)
+            if not 1 <= len(results) <= 4:
+                raise ValueError('No usable clip options were returned.')
+            variants = [_write_output_summary(result, output / str(index))
+                        for index, result in enumerate(results, 1)]
+            summary = {'variants': variants}
+        else:
+            result = render_clip(source, options, out_dir=str(output), out_name='clip.mp4',
+                                 local_only=True, timeout=1800)
+            summary = _write_output_summary(result, output)
         with connect() as c:
             c.execute("UPDATE clip_jobs SET status='ready',summary_json=?,updated=? WHERE id=?", (json.dumps(summary), int(time.time()), row['id']))
     except Exception:
         # Engine stderr/build logs can contain private paths/transcript; keep them private.
         _fail(row['id'], 'We could not finish a usable clip. Your video was not published. Try a clearer speaking section or a new upload.')
     return True
+
+
+def _write_output_summary(result, output):
+    if ((result.get('summary') or {}).get('qa_status') != 'pass'
+            or not all((output / name).is_file() and not (output / name).is_symlink()
+                       and (output / name).stat().st_size > 0
+                       for name in ('clip.mp4', 'clip.srt', 'clip.transcript.json'))):
+        raise ValueError('The clip did not pass its output checks.')
+    # Expose only the customer-facing summary, not diagnostic files or paths.
+    summary = {key: (result.get('summary') or {}).get(key) for key in
+               ('hook', 'peak_line', 'loudness_lufs', 'true_peak_dbtp', 'qa_status',
+                'style', 'brand', 'moment', 'font_family', 'caption_size', 'caption_position')}
+    (output / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+    return summary
 
 
 @clip_bp.route('/clips/publishing')
@@ -671,7 +729,9 @@ def publishing_jobs():
 def schedule_publish(identifier):
     import clip_publishing
     workspace=actor();_csrf()
-    _owned(identifier,workspace)
+    parent = _owned(identifier, workspace)
+    if json.loads(parent['options_json']).get('clip_count') == 4:
+        return jsonify(error='Choose Download video on your favorite clip and share it yourself.'), 409
     try:
         job=clip_publishing.schedule(workspace,identifier,request.form.get('page_id',''),
             request.form.get('due_at',''),request.form.get('caption',''),

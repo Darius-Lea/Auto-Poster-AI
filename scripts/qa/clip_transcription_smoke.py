@@ -78,10 +78,13 @@ def bounded_verification(source, *, warm=False, start=10, duration=20, timeout=9
                    '--start', str(start), '--duration', str(duration)]
         if warm:
             command.append('--warm')
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   text=True, start_new_session=(os.name == 'posix'))
+        result_file = Path(folder) / 'speech-result.json'
+        # Some native speech libraries also write diagnostics to stdout.
+        # Keep the machine-readable result in this private test directory.
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=(os.name == 'posix'))
         try:
-            output, _ = process.communicate(timeout=timeout)
+            process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             if os.name == 'posix':
                 os.killpg(process.pid, signal.SIGKILL)
@@ -90,8 +93,10 @@ def bounded_verification(source, *, warm=False, start=10, duration=20, timeout=9
             process.communicate()
             raise ValueError('The speech model check exceeded its time limit.') from None
         try:
-            result = json.loads(output)
-        except (json.JSONDecodeError, TypeError):
+            result = json.loads(result_file.read_text(encoding='utf-8'))
+            if not isinstance(result, dict):
+                raise ValueError('Invalid result.')
+        except (OSError, UnicodeError, ValueError):
             raise ValueError('The speech model check could not complete.') from None
         if process.returncode or not result.get('ready'):
             raise ValueError(result.get('message', 'The speech model check could not complete.'))
@@ -141,7 +146,10 @@ def main(argv=None):
                     raise ValueError('The render did not perform a fresh transcription.')
                 result.update(check='offline_real_inference_and_render',
                               render_qa=(rendered.get('summary') or {}).get('qa_status'))
-        print(json.dumps(result))
+        if args.internal_check:
+            (args.work_directory / 'speech-result.json').write_text(json.dumps(result), encoding='utf-8')
+        else:
+            print(json.dumps(result))
         return 0
     except Exception:
         # Provider exceptions can contain signed download URLs or private paths.
