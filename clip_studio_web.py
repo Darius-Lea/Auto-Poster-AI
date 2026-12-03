@@ -72,7 +72,7 @@ def recover_interrupted():
     """Single-worker startup: hold interrupted work as failed, never retry it."""
     init()
     with connect() as c:
-        c.execute("UPDATE clip_jobs SET status='failed',error='This operation was interrupted. Create a new clip to try again.',updated=? WHERE status IN ('uploading','importing','rendering')", (int(time.time()),))
+        c.execute("UPDATE clip_jobs SET status='failed',error='This operation was interrupted. Start a new request to try again.',source_url='',updated=? WHERE status IN ('uploading','importing','original_importing','rendering')", (int(time.time()),))
 
 
 def renderer_readiness():
@@ -114,6 +114,22 @@ def _can_render():
     return None
 
 
+def _can_download_original(capabilities):
+    from app_mvp import preview_mode
+    if preview_mode():
+        return 'Original downloads are unavailable in this preview.', 409
+    if session.get('account_id'):
+        import customer_accounts
+        user = customer_accounts.get(session['account_id'])
+        if not user or not user.get('email_verified'):
+            return 'Confirm your email in Account settings before downloading video.', 403
+    if not capabilities.get('direct_video'):
+        return capabilities['message'], 503
+    if not shutil.which('ffprobe'):
+        return 'Original downloads are temporarily unavailable.', 503
+    return None
+
+
 def _csrf():
     submitted = request.headers.get('X-CSRF-Token') or request.form.get('_csrf', '')
     expected = session.get('csrf', '')
@@ -144,9 +160,15 @@ def _public(row):
         for index, clip in enumerate(summary.get('variants', [])[:4], 1):
             variants.append({'number': index, 'summary': clip,
                              'downloads': downloads(f'/clips/jobs/{identifier}/variants/{index}')})
+    if row['status'] == 'original_ready':
+        files = {'original':f'/clips/jobs/{identifier}/original'}
+    elif ready and not batch:
+        files = downloads(f'/clips/jobs/{identifier}/download')
+    else:
+        files = {}
     return {'id': identifier, 'status': row['status'], 'created': row['created'],
             'error': row['error'], 'options': options, 'summary': summary, 'variants': variants,
-            'downloads': downloads(f'/clips/jobs/{identifier}/download') if ready and not batch else {}}
+            'downloads': files}
 
 
 def probe_source(path):
@@ -226,11 +248,11 @@ def _reserve(workspace, extension, options, source_duration=0, revision=0, sourc
         if workspace != 'owner':
             account = c.execute('SELECT email_verified FROM customer_accounts WHERE workspace_id=?', (workspace,)).fetchone()
             if not account or not account['email_verified']:
-                raise PermissionError('Sign in to a confirmed account before rendering a clip.')
-        if c.execute("SELECT COUNT(*) FROM clip_jobs WHERE workspace_id=? AND status IN ('uploading','import_queued','importing','queued','rendering')", (workspace,)).fetchone()[0] >= 2:
+                raise PermissionError('Sign in to a confirmed account before using Clip Studio.')
+        if c.execute("SELECT COUNT(*) FROM clip_jobs WHERE workspace_id=? AND status IN ('uploading','import_queued','importing','original_queued','original_importing','queued','rendering')", (workspace,)).fetchone()[0] >= 2:
             raise PermissionError('You already have two clip requests waiting or rendering. Wait for one to finish.')
-        if c.execute("SELECT COUNT(*) FROM clip_jobs WHERE status IN ('uploading','import_queued','importing','queued','rendering')").fetchone()[0] >= 10:
-            raise PermissionError('The renderer is busy. Try again after a clip finishes.')
+        if c.execute("SELECT COUNT(*) FROM clip_jobs WHERE status IN ('uploading','import_queued','importing','original_queued','original_importing','queued','rendering')").fetchone()[0] >= 10:
+            raise PermissionError('Clip Studio is busy. Try again after a request finishes.')
         usage = c.execute('SELECT count FROM clip_daily_usage WHERE workspace_id=? AND day=?', (workspace, day)).fetchone()
         if usage and usage['count'] >= 3:
             raise PermissionError('You have used today’s three Clip Studio requests. You can still download or delete completed clips.')
@@ -249,7 +271,7 @@ def _reserve(workspace, extension, options, source_duration=0, revision=0, sourc
 
 def _fail(identifier, message):
     with connect() as c:
-        c.execute("UPDATE clip_jobs SET status='failed',error=?,updated=? WHERE id=?", (message, int(time.time()), identifier))
+        c.execute("UPDATE clip_jobs SET status='failed',error=?,source_url='',updated=? WHERE id=?", (message, int(time.time()), identifier))
 
 
 def _validation_failed(identifier, message, *, importing=False):
@@ -287,9 +309,11 @@ def studio():
         render_notice='Account confirmation is being prepared on this service. You can still build a plan, save drafts and add your logo.'
     import meta_accounts, video_sources, clip_branding
     brand=clip_branding.get_profile(workspace)
+    link_capabilities=video_sources.capabilities()
     return render_template('clip_studio.html', csrf=session['csrf'], readiness=renderer_readiness(), preview_mode=preview_mode(),
                            clip_config={'pages':[{'page_id':p['page_id'],'name':p['name']} for p in meta_accounts.list_pages(workspace) if p.get('can_publish')]},
-                           link_capabilities=video_sources.capabilities(), brand_profile=brand,
+                           link_capabilities=link_capabilities, brand_profile=brand,
+                           can_download_original=_can_download_original(link_capabilities) is None,
                            business_name=creative_jobs.get_profile(workspace).get('name', ''), can_render=not unavailable,
                            render_notice=render_notice, needs_verification=needs_verification)
 
@@ -321,15 +345,18 @@ def check_source():
     capabilities=video_sources.capabilities()
     imports=bool(capabilities.get('direct_video') and (kind!='youtube' or capabilities.get('youtube')))
     unavailable=_can_render()
+    originals=imports and _can_download_original(capabilities) is None
     if not imports:
         message=('This YouTube link has the right format, but YouTube importing is not available on this service yet. You can upload your original video instead.'
                  if kind=='youtube' else 'This link has the right format, but link importing is unavailable on this service. You can upload the video file instead.')
+    elif unavailable and originals:
+        message='The link format is supported. Choose Download original to save it without editing.'
     elif unavailable:
         message='The link format is supported. '+unavailable[0]
     else:
-        message='The link format is supported. Choose Make my clip to import it; the video still needs to be publicly available in a supported format.'
+        message='The link format is supported. Choose Make my clips or Download original. The video still needs to be publicly available in a supported format.'
     return jsonify(valid=True,kind=kind,import_available=imports,
-                   render_available=unavailable is None,message=message)
+                   render_available=unavailable is None,original_available=originals,message=message)
 
 
 @clip_bp.route('/clips/jobs', methods=['GET', 'POST'])
@@ -399,6 +426,51 @@ def jobs():
             _validation_failed(identifier, 'The service could not store this upload. Please try again later.')
             shutil.rmtree(job_dir(identifier), ignore_errors=True)
         return jsonify(error='The service could not store this upload. Please try again later.'), 503
+
+
+@clip_bp.route('/clips/originals', methods=['POST'])
+def queue_original():
+    workspace = actor()
+    _csrf()
+    import video_sources
+    blocked = _can_download_original(video_sources.capabilities())
+    if blocked:
+        return jsonify(error=blocked[0]), blocked[1]
+    if request.form.get('permission_confirmed') != 'yes':
+        return jsonify(error='Confirm you own this video or have permission to download it.'), 400
+    if request.files or request.form.get('url') or request.form.get('source'):
+        return jsonify(error='Paste one supported public video link.'), 400
+    identifier = None
+    try:
+        source_url = video_sources.validate_import_url(request.form.get('video_url', '').strip())
+        init()
+        identifier, folder = _reserve(workspace, '.mp4', {'original_only':True}, source_url=source_url)
+        with connect() as c:
+            c.execute("UPDATE clip_jobs SET status='original_queued',updated=? WHERE id=?",
+                      (int(time.time()), identifier))
+        return jsonify(job=_public(_owned(identifier, workspace))), 202
+    except PermissionError as exc:
+        return jsonify(error=str(exc)), 429
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except OSError:
+        if identifier:
+            _validation_failed(identifier, 'The service could not prepare your download.')
+            shutil.rmtree(job_dir(identifier), ignore_errors=True)
+        return jsonify(error='The service could not prepare your download. Try again later.'), 503
+
+
+@clip_bp.route('/clips/jobs/<identifier>/original')
+def download_original(identifier):
+    row = _owned(identifier, actor())
+    extension = row['source_ext']
+    if row['status'] != 'original_ready' or extension not in ('.mp4', '.webm'):
+        abort(404)
+    path = job_dir(identifier) / ('source' + extension)
+    if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+        abort(404)
+    return send_file(path, mimetype='video/mp4' if extension == '.mp4' else 'video/webm',
+                     as_attachment=True, download_name='original-video' + extension, conditional=True)
 
 
 @clip_bp.route('/clips/jobs/<identifier>/download/<kind>')
@@ -591,7 +663,7 @@ def delete(identifier):
         row = c.execute('SELECT status FROM clip_jobs WHERE id=? AND workspace_id=?', (identifier, workspace)).fetchone()
         if not row:
             abort(404)
-        if row['status'] in ('rendering', 'uploading', 'importing'):
+        if row['status'] in ('rendering', 'uploading', 'importing', 'original_importing'):
             return jsonify(error='Wait for this operation to finish before deleting its files.'), 409
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='clip_publish_jobs'").fetchone() and c.execute("SELECT 1 FROM clip_publish_jobs WHERE workspace_id=? AND clip_id=? AND status IN ('scheduled','sending','processing')",(workspace,identifier)).fetchone():
             return jsonify(error='Cancel pending video posts before deleting this clip.'),409
@@ -603,7 +675,7 @@ def delete(identifier):
 def workspace_busy(workspace):
     init()
     with connect() as c:
-        return bool(c.execute("SELECT 1 FROM clip_jobs WHERE workspace_id=? AND status IN ('uploading','import_queued','importing','queued','rendering') LIMIT 1", (workspace,)).fetchone())
+        return bool(c.execute("SELECT 1 FROM clip_jobs WHERE workspace_id=? AND status IN ('uploading','import_queued','importing','original_queued','original_importing','queued','rendering') LIMIT 1", (workspace,)).fetchone())
 
 
 def delete_workspace(workspace):
@@ -611,7 +683,7 @@ def delete_workspace(workspace):
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         rows = c.execute('SELECT id,status FROM clip_jobs WHERE workspace_id=?', (workspace,)).fetchall()
-        if any(r['status'] in ('uploading','import_queued','importing','queued','rendering') for r in rows):
+        if any(r['status'] in ('uploading','import_queued','importing','original_queued','original_importing','queued','rendering') for r in rows):
             raise ValueError('Wait for pending video clips to finish or delete queued clips before deleting your account.')
         c.execute('DELETE FROM clip_jobs WHERE workspace_id=?', (workspace,))
         c.execute('DELETE FROM clip_daily_usage WHERE workspace_id=?', (workspace,))
@@ -624,21 +696,20 @@ def process_next_job():
     from app_mvp import preview_mode
     if preview_mode():
         return False
-    if not renderer_readiness()['ready']:
-        return False
+    render_ready = renderer_readiness()['ready']
     init()
     now = int(time.time())
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         # A restart must not leave interrupted jobs blocking the queue forever.
-        c.execute("UPDATE clip_jobs SET status='failed',error='Rendering was interrupted. Please create a new clip.',source_url='',updated=? WHERE status IN ('rendering','uploading','importing') AND updated<?", (now, now-3600))
-        if c.execute("SELECT 1 FROM clip_jobs WHERE status IN ('rendering','importing') LIMIT 1").fetchone():
+        c.execute("UPDATE clip_jobs SET status='failed',error='Rendering was interrupted. Please create a new clip.',source_url='',updated=? WHERE status IN ('rendering','uploading','importing','original_importing') AND updated<?", (now, now-3600))
+        if c.execute("SELECT 1 FROM clip_jobs WHERE status IN ('rendering','importing','original_importing') LIMIT 1").fetchone():
             return False
-        row = c.execute("SELECT * FROM clip_jobs WHERE status IN ('queued','import_queued') ORDER BY created,id LIMIT 1").fetchone()
+        row = c.execute("SELECT * FROM clip_jobs WHERE status='original_queued' OR (? AND status IN ('queued','import_queued')) ORDER BY created,id LIMIT 1", (render_ready,)).fetchone()
         if not row:
             return False
         row = dict(row)
-        next_state='importing' if row['status']=='import_queued' else 'rendering'
+        next_state={'import_queued':'importing', 'original_queued':'original_importing', 'queued':'rendering'}[row['status']]
         c.execute('UPDATE clip_jobs SET status=?,updated=? WHERE id=? AND status=?', (next_state,now,row['id'],row['status']))
     folder = job_dir(row['id'])
     try:
@@ -647,6 +718,26 @@ def process_next_job():
                 account = c.execute('SELECT email_verified FROM customer_accounts WHERE workspace_id=?', (row['workspace_id'],)).fetchone()
             if not account or not account['email_verified']:
                 raise ValueError('Confirm your email before rendering this clip.')
+        if row['status']=='original_queued':
+            import video_sources
+            incoming = folder/'source.download'
+            try:
+                imported = video_sources.import_video_dispatch(row['source_url'], incoming,
+                    max_bytes=upload_limit(), timeout=180)
+                extension = imported['extension']
+                if (extension not in ('.mp4','.webm') or incoming.is_symlink()
+                        or not incoming.is_file() or not 1 <= incoming.stat().st_size <= upload_limit()):
+                    raise ValueError('This link does not contain a supported video.')
+                target = folder/('source'+extension)
+                incoming.rename(target)
+                os.chmod(target, 0o600)
+                with connect() as c:
+                    c.execute("UPDATE clip_jobs SET status='original_ready',source_ext=?,source_duration=?,source_url='',updated=? WHERE id=? AND status='original_importing'",
+                              (extension,imported['duration'],int(time.time()),row['id']))
+            except (ValueError,OSError,KeyError,TypeError):
+                _fail(row['id'], 'We could not download that video. Try a different supported public link.')
+                shutil.rmtree(folder,ignore_errors=True)
+            return True
         if row['status']=='import_queued':
             import video_sources
             options=json.loads(row['options_json'])
@@ -701,7 +792,11 @@ def process_next_job():
             c.execute("UPDATE clip_jobs SET status='ready',summary_json=?,updated=? WHERE id=?", (json.dumps(summary), int(time.time()), row['id']))
     except Exception:
         # Engine stderr/build logs can contain private paths/transcript; keep them private.
-        _fail(row['id'], 'We could not finish a usable clip. Your video was not published. Try a clearer speaking section or a new upload.')
+        if row['status'] == 'original_queued':
+            _fail(row['id'], 'We could not prepare this download. Check your account and try again.')
+            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            _fail(row['id'], 'We could not finish a usable clip. Your video was not published. Try a clearer speaking section or a new upload.')
     return True
 
 

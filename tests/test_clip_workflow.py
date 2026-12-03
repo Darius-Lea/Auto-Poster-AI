@@ -131,6 +131,96 @@ class ClipWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202, response.json)
         return response.json['job'], values
 
+    def original_request(self, **extras):
+        return self.a.post('/clips/originals', data={
+            '_csrf':self.csrf, 'permission_confirmed':'yes',
+            'video_url':'https://cdn.example.org/video.webm?token=private-fixture', **extras})
+
+    def test_original_download_uses_exact_bytes_and_no_renderer(self):
+        response = self.original_request()
+        self.assertEqual(response.status_code, 202, response.json)
+        job = response.json['job']
+        self.assertEqual(job['status'], 'original_queued')
+        self.assertNotIn('private-fixture', json.dumps(job))
+        identifier = job['id']
+        path = '/clips/jobs/' + identifier
+        self.assertEqual(self.a.get(path+'/original').status_code, 404)
+        data = bytes(range(256)) + b'original container bytes'
+
+        def importer(url, destination, **kwargs):
+            self.assertIn('private-fixture', url)
+            self.assertEqual(kwargs, {'max_bytes':200*1024*1024, 'timeout':180})
+            Path(destination).write_bytes(data)
+            return {'extension':'.webm', 'duration':10}
+
+        with patch.object(clips, 'renderer_readiness', return_value={'ready':False}),              patch('video_sources.import_video_dispatch', side_effect=importer) as imported,              patch('features.clip_studio.render_clip', side_effect=AssertionError('rendered')) as rendered,              patch('features.clip_studio.render_clip_batch', side_effect=AssertionError('rendered batch')) as rendered_batch:
+            self.assertTrue(clips.process_next_job())
+            self.assertFalse(clips.process_next_job())
+        imported.assert_called_once()
+        rendered.assert_not_called()
+        rendered_batch.assert_not_called()
+        job = self.a.get('/clips/jobs').json['jobs'][0]
+        self.assertEqual(job['status'], 'original_ready')
+        self.assertEqual(job['downloads'], {'original':path+'/original'})
+        self.assertFalse((clips.job_dir(identifier)/'output').exists())
+        self.assertFalse((clips.job_dir(identifier)/'brand').exists())
+        with clips.connect() as db:
+            self.assertEqual(db.execute('SELECT source_url FROM clip_jobs WHERE id=?',(identifier,)).fetchone()[0], '')
+        saved = self.a.get(job['downloads']['original'])
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.get_data(), data)
+        self.assertEqual(saved.mimetype, 'video/webm')
+        self.assertEqual(saved.headers['Cache-Control'], 'no-store')
+        self.assertIn('attachment; filename=original-video.webm', saved.headers['Content-Disposition'])
+        saved.close()
+        self.assertEqual(self.b.get(path+'/original').status_code, 404)
+        self.assertEqual(self.a.get(path+'/download/mp4').status_code, 404)
+        self.assertEqual(self.a.post(path+'/publish',data={'_csrf':self.csrf}).status_code, 400)
+        self.assertEqual(self.a.post(path+'/delete',data={'_csrf':self.csrf}).status_code, 200)
+        self.assertEqual(self.a.get(path+'/original').status_code, 404)
+
+    def test_original_confirmation_csrf_links_preview_and_limits(self):
+        self.assertEqual(self.original_request(permission_confirmed='no').status_code, 400)
+        self.assertEqual(self.original_request(_csrf='no').status_code, 403)
+        self.assertEqual(self.original_request(video_url='https://www.facebook.com/watch/?v=1234').status_code, 400)
+        with patch.dict(os.environ, {'AUTOPOST_PREVIEW_MODE':'true'}):
+            self.assertEqual(self.original_request().status_code, 409)
+        with patch('video_sources.capabilities', return_value={'direct_video':False,'message':'Unavailable for this network.'}):
+            self.assertEqual(self.original_request().status_code, 503)
+        with customer_accounts.connect() as c:
+            c.execute('UPDATE customer_accounts SET email_verified=0 WHERE workspace_id=?', (self.ws,))
+        self.assertEqual(self.original_request().status_code, 403)
+        with customer_accounts.connect() as c:
+            c.execute('UPDATE customer_accounts SET email_verified=1 WHERE workspace_id=?', (self.ws,))
+        self.assertEqual(self.original_request().status_code, 202)
+        self.assertEqual(self.original_request().status_code, 202)
+        self.assertEqual(self.original_request().status_code, 429)
+
+    def test_original_stays_available_when_the_editor_is_not_ready(self):
+        with patch.object(clips, 'renderer_readiness', return_value={'ready':False,'message':'Demo renderer not ready.'}):
+            page = self.a.get('/clips')
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b'data-can-render="false" data-can-download-original="true"', page.data)
+            self.assertIn(b'id="clip-original"', page.data)
+            check = self.a.post('/clips/source/check', data={
+                '_csrf':self.csrf, 'video_url':'https://cdn.example.org/video.mp4'})
+            self.assertFalse(check.json['render_available'])
+            self.assertTrue(check.json['original_available'])
+            self.assertEqual(self.original_request().status_code, 202)
+
+    def test_original_failure_is_private_and_cleans_partial_file(self):
+        job = self.original_request().json['job']
+        def broken(url, destination, **kwargs):
+            Path(destination).write_bytes(b'partial')
+            raise ValueError('do not display private source URL')
+        with patch('video_sources.import_video_dispatch', side_effect=broken):
+            self.assertTrue(clips.process_next_job())
+        result = self.a.get('/clips/jobs').json['jobs'][0]
+        self.assertEqual(result['status'], 'failed')
+        self.assertNotIn('private source URL', json.dumps(result))
+        self.assertEqual(result['downloads'], {})
+        self.assertFalse(clips.job_dir(job['id']).exists())
+
     def test_link_import_once_then_deliver_four_private_options(self):
         so = self.a.post('/clips/jobs', data={
             '_csrf': self.csrf, 'permission_confirmed': 'yes', 'clip_count': '4',

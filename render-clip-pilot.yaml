@@ -1,0 +1,49 @@
+# Opt-in paid Clip Studio pilot. Do not sync or create without owner approval.
+# Uses its own app, database and disk. No Facebook/Stripe credentials are copied.
+services:
+  - type: web
+    name: auto-poster-clip-pilot
+    repo: https://github.com/Darius-Lea/Auto-Poster-AI
+    branch: feature/clip-studio-customer-beta
+    runtime: docker
+    dockerfilePath: ./Dockerfile.app
+    autoDeployTrigger: "off"
+    plan: 1c-2g
+    healthCheckPath: /version
+    disk:
+      name: auto-poster-clip-pilot-state
+      mountPath: /var/lib/autoposter
+      sizeGB: 20
+    envVars:
+      - key: AUTOPOST_WEB_SECRET
+        generateValue: true
+      - key: AUTOPOST_APP_PASSWORD
+        sync: false
+      - key: AUTOPOST_COOKIE_SECURE
+        value: "true"
+      - key: AUTOPOST_PREVIEW_MODE
+        value: "false"
+      - key: AUTOPOST_PUBLIC_LANDING
+        value: "false"
+      - key: AUTOPOST_CUSTOMER_SIGNUP_ENABLED
+        value: "false"
+      - key: AUTOPOST_REQUIRE_PAYMENT
+        value: "false"
+      - key: AUTOPOST_PUBLIC_SALES_ENABLED
+        value: "false"
+      - key: AUTOPOST_WEB_DB
+        value: /var/lib/autoposter/app.db
+      - key: AUTOPOST_CLIP_DATA_DIR
+        value: /var/lib/autoposter/clip-data
+      - key: AUTOPOST_CLIP_MODEL_CACHE
+        value: /var/lib/autoposter/models/clip-studio
+      - key: HF_HOME
+        value: /var/lib/autoposter/models
+      - key: AUTOPOST_CLIP_ENABLED
+        value: "true"
+      - key: AUTOPOST_YOUTUBE_IMPORT_ENABLED
+        value: "true"
+      - key: AUTOPOST_CLIP_MODEL
+        value: base.en
+      - key: AUTOPOST_CLIP_WARM_ON_START
+        value: "true"

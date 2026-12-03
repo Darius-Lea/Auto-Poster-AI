@@ -9,6 +9,9 @@
   const cards = new Map();
   const config=JSON.parse(document.getElementById('clip-config')?.textContent || '{"pages":[]}');
   const canRender=form.dataset.canRender==='true';
+  const canOriginal=form.dataset.canDownloadOriginal==='true';
+  const original=document.getElementById('clip-original');
+  const originalHelp=document.getElementById('clip-original-help');
   const sourceMode=document.getElementById('clip-source-mode');
   const sourceFile=form.querySelector('[name="video"]');
   const sourceUrl=form.querySelector('[name="video_url"]');
@@ -21,6 +24,8 @@
     sourceFile.disabled=false;sourceFile.required=!link;
     const linkBox=document.getElementById('clip-video-link');
     linkBox.hidden=false;linkBox.style.display='';
+    if (original) original.hidden=!link;
+    if (originalHelp) originalHelp.hidden=!link;
     const fileBox=document.getElementById('clip-video-file');
     fileBox.hidden=link;fileBox.style.display=link?'none':'';
   }
@@ -82,6 +87,29 @@
     Object.entries(values).forEach(([key, value]) => data.set(key, value));
     return request(url, {method: 'POST', body: data});
   }
+  original?.addEventListener('click', async () => {
+    const permission=form.querySelector('[name="permission_confirmed"]');
+    if (!sourceUrl.value.trim() || !sourceUrl.checkValidity()) {
+      sourceUrl.reportValidity();
+      sourceUrl.focus();
+      status.textContent='Paste a supported public video link first.';
+      return;
+    }
+    if (!permission.checked) {
+      permission.reportValidity();
+      permission.focus();
+      status.textContent='Confirm you have permission to download this video.';
+      return;
+    }
+    original.disabled=true;
+    status.textContent='Preparing the original video. No edits will be made.';
+    try {
+      await action('/clips/originals', {video_url:sourceUrl.value.trim(), permission_confirmed:'yes'});
+      status.textContent='Your original download is queued. The save button will appear below when it’s ready.';
+      await refresh();
+    } catch (error) { status.textContent=error.message; }
+    finally { original.disabled=!canOriginal; }
+  });
   function showVariants(card, variants) {
     const picker = element('select');
     const label = labeled(card, 'Choose a clip to watch', picker);
@@ -120,11 +148,16 @@
     if (existing && existing.signature === signature) return;
     const card = element('article', '', 'studio-card');
     const batch = job.options.clip_count === 4;
-    card.append(element('h3', job.options.title || (batch ? 'Your clip options' : 'Your video clip')));
-    const names = {uploading: 'Uploading', import_queued:'Waiting to import your video', importing:'Importing your video link', queued: 'Waiting for the renderer', rendering: 'Transcribing and rendering — this may take several minutes', ready: 'Ready for your review', failed: 'Could not finish this clip'};
+    const originalOnly = job.options.original_only === true;
+    card.append(element('h3', job.options.title || (originalOnly ? 'Original video' : batch ? 'Your clip options' : 'Your video clip')));
+    const names = {uploading: 'Uploading', import_queued:'Waiting to import your video', importing:'Importing your video link', queued: 'Waiting for the renderer', rendering: 'Transcribing and rendering — this may take several minutes', ready: 'Ready for your review', original_queued:'Waiting to download', original_importing:'Preparing the original video', original_ready:'Ready to save', failed: originalOnly ? 'Could not download this video' : 'Could not finish this clip'};
     card.append(element('p', names[job.status] || job.status, 'status'));
     if (job.error) card.append(element('p', job.error));
-    if (job.status === 'ready' && batch) {
+    if (job.status === 'original_ready' && job.downloads.original) {
+      const save = element('a', 'Save original video', 'studio-button');
+      save.href = job.downloads.original;
+      card.append(save);
+    } else if (job.status === 'ready' && batch) {
       const variants = job.variants || [];
       const count = variants.length;
       card.append(element('p', count < 4 ? count + (count === 1 ? ' clip met' : ' clips met') + ' our video checks. Try a longer video if you want more choices.' : 'Four different moments. Watch them and save your favorite.'));
@@ -186,15 +219,15 @@
       });
       edit.append(load, text, revise); card.append(edit);
     }
-    if (!['uploading', 'rendering','importing'].includes(job.status)) {
-      const remove = element('button', batch ? 'Delete all clips and source' : 'Delete clip and source', 'secondary'); remove.type = 'button';
+    if (!['uploading', 'rendering','importing','original_importing'].includes(job.status)) {
+      const remove = element('button', originalOnly ? 'Delete original video' : batch ? 'Delete all clips and source' : 'Delete clip and source', 'secondary'); remove.type = 'button';
       remove.addEventListener('click', async () => {
-        if (!window.confirm(batch ? 'Delete all these clip options and their source video? This cannot be undone.' : 'Delete this clip and its source video? This cannot be undone.')) return;
+        if (!window.confirm(originalOnly ? 'Delete this original video? This cannot be undone.' : batch ? 'Delete all these clip options and their source video? This cannot be undone.' : 'Delete this clip and its source video? This cannot be undone.')) return;
         remove.disabled = true;
         try {
           await action('/clips/jobs/' + job.id + '/delete');
           card.remove(); cards.delete(job.id);
-          status.textContent = 'Clip and source video deleted.';
+          status.textContent = originalOnly ? 'Original video deleted.' : 'Clip and source video deleted.';
           await refresh();
         } catch (error) { status.textContent = error.message; remove.disabled = false; }
       });
