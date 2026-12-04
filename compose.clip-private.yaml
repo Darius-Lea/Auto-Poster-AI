@@ -1,0 +1,40 @@
+# Private, no-hosting-bill Clip Studio using a computer you already own.
+# Separate state; does not use the live website or Facebook credentials.
+services:
+  clip-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+    ports:
+      - "127.0.0.1:8787:8080"
+    environment:
+      AUTOPOST_APP_PASSWORD: "${CLIP_OWNER_PASSWORD:?Set CLIP_OWNER_PASSWORD in the private env file}"
+      AUTOPOST_WEB_SECRET: "${CLIP_SESSION_SECRET:?Set CLIP_SESSION_SECRET in the private env file}"
+      AUTOPOST_CLIP_ENABLED: "true"
+      AUTOPOST_CLIP_WARM_ON_START: "false"
+      AUTOPOST_CLIP_MODEL: base.en
+      AUTOPOST_CLIP_CPU_THREADS: "2"
+      AUTOPOST_YOUTUBE_IMPORT_ENABLED: "false"
+      AUTOPOST_PREVIEW_MODE: "false"
+      AUTOPOST_PUBLIC_LANDING: "false"
+      AUTOPOST_PUBLIC_SALES_ENABLED: "false"
+      AUTOPOST_CUSTOMER_SIGNUP_ENABLED: "false"
+      AUTOPOST_REQUIRE_PAYMENT: "false"
+      AUTOPOST_COOKIE_SECURE: "false"
+      AUTOPOST_WEB_DB: /var/lib/autoposter/app.db
+      AUTOPOST_CLIP_DATA_DIR: /var/lib/autoposter/clips
+      AUTOPOST_CLIP_MODEL_CACHE: /var/lib/autoposter/models/clip-studio
+      HF_HOME: /var/lib/autoposter/models
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        python scripts/qa/clip_transcription_smoke.py ||
+          python scripts/qa/clip_transcription_smoke.py --verify ||
+          python scripts/qa/clip_transcription_smoke.py --warm --timeout 900
+        exec gunicorn app_mvp_wsgi:app --bind 0.0.0.0:8080 --workers 1 --threads 4 --timeout 120
+    init: true
+    volumes:
+      - clip-private-state:/var/lib/autoposter
+volumes:
+  clip-private-state: {}
