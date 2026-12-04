@@ -1,0 +1,44 @@
+name: Clip Studio public direct link smoke
+
+on:
+  push:
+    branches: [qa/clip-studio-zero-cost-proof]
+    paths:
+      - '.github/workflows/clip-direct-link-smoke.yml'
+      - 'scripts/qa/clip_real_browser_smoke.py'
+
+permissions:
+  contents: read
+
+jobs:
+  real-clip-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      AUTOPOST_CLIP_MODEL_CACHE: ${{ runner.temp }}/clip-models
+      HF_HOME: ${{ runner.temp }}/huggingface
+      HF_HUB_DISABLE_XET: '1'
+      AUTOPOST_CLIP_CPU_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install browser and local media tools
+        run: |
+          python -m pip install -r requirements-preview.txt -r requirements-clip.txt playwright
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m playwright install --with-deps chromium
+      - name: Verify the real on-host speech model
+        run: python scripts/qa/clip_transcription_smoke.py --warm --timeout 420
+      - name: Paste an authorized NASA link and generate four clips
+        # Interview source credit: NASA's Goddard Space Flight Center.
+        # Disposable loopback server; no publishing, artifacts, secrets, or paid runner.
+        env:
+          SOURCE: https://svs.gsfc.nasa.gov/vis/a010000/a014300/a014327/Lesley.Ott_2023EarthDay.Interview.webm
+        run: |
+          curl --fail --silent --show-error --max-time 120 --output "$RUNNER_TEMP/original.webm" "$SOURCE"
+          python scripts/qa/clip_real_browser_smoke.py --file "$RUNNER_TEMP/original.webm" --url "$SOURCE" --output "$RUNNER_TEMP/clip-results"
