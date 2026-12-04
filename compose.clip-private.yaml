@@ -34,6 +34,7 @@ services:
           python scripts/qa/clip_transcription_smoke.py --warm --timeout 900
         exec gunicorn app_mvp_wsgi:app --bind 0.0.0.0:8080 --workers 1 --threads 4 --timeout 120
     init: true
+    stop_grace_period: 35s
     volumes:
       - clip-private-state:/var/lib/autoposter
 volumes:
