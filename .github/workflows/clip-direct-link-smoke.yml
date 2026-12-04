@@ -15,8 +15,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
-      AUTOPOST_CLIP_MODEL_CACHE: ${{ runner.temp }}/clip-models
-      HF_HOME: ${{ runner.temp }}/huggingface
       HF_HUB_DISABLE_XET: '1'
       AUTOPOST_CLIP_CPU_THREADS: '2'
     steps:
@@ -28,7 +26,9 @@ jobs:
           python-version: '3.12'
       - name: Install browser and local media tools
         run: |
-          python -m pip install -r requirements-preview.txt -r requirements-clip.txt playwright
+          echo "AUTOPOST_CLIP_MODEL_CACHE=$RUNNER_TEMP/clip-models" >> "$GITHUB_ENV"
+          echo "HF_HOME=$RUNNER_TEMP/huggingface" >> "$GITHUB_ENV"
+          python -m pip install -r requirements-preview.txt -r requirements-clip.txt 'playwright==1.47.0'
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           python -m playwright install --with-deps chromium
