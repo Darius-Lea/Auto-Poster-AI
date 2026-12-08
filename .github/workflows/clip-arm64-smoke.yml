@@ -12,21 +12,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e59dee9d684ae6944a85af682f3ecbddd7a28cbe
+          ref: 0ed873f5ad40cfdafc47f2b01d3f659c5415ff2c
           path: harness
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 4993c61869d9583a89db7e92cbd8ca3e3a9232c5
+          ref: 270722c62828adb46e138dbe6e728544d2b255a0
           path: customer
           persist-credentials: false
       - name: Build the actual pinned Clip Studio app on ARM64
         working-directory: customer
         run: |
           test "$(uname -m)" = aarch64
-          test "$(git rev-parse HEAD)" = 4993c61869d9583a89db7e92cbd8ca3e3a9232c5
+          test "$(git rev-parse HEAD)" = 270722c62828adb46e138dbe6e728544d2b255a0
           docker build --file Dockerfile.app --tag clip-qa-arm:local .
-      - name: Exercise the private browser flow at two CPUs and 12 GB
+      - name: Test two mobile customers at two CPUs and 12 GB
         env:
           SOURCE: https://svs.gsfc.nasa.gov/vis/a010000/a014300/a014327/Lesley.Ott_2023EarthDay.Interview.webm
         run: |
@@ -35,7 +35,7 @@ jobs:
           # No credentials, deployment, publishing, public media artifacts, or paid runner.
           docker run --rm --cpus=2 --memory=12g --memory-swap=12g --shm-size=256m \
             --env SOURCE --env HF_HUB_DISABLE_XET=1 --env AUTOPOST_CLIP_CPU_THREADS=2 \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/harness/scripts/qa/clip_real_browser_smoke.py,target=/app/scripts/qa/clip_real_browser_smoke.py,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harness/scripts/qa/clip_two_customer_browser_smoke.py,target=/app/scripts/qa/clip_two_customer_browser_smoke.py,readonly" \
             --entrypoint /bin/bash clip-qa-arm:local -ec '
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends chromium curl fonts-liberation >/tmp/browser-install.log 2>&1 || { tail -35 /tmp/browser-install.log; exit 1; }
@@ -47,6 +47,6 @@ jobs:
               printf "warmup_seconds=%s\n" "$((SECONDS-warm_start))"
               curl --fail --silent --show-error --max-time 120 --output /tmp/original.webm "$SOURCE"
               render_start=$SECONDS
-              python scripts/qa/clip_real_browser_smoke.py --file /tmp/original.webm --url "$SOURCE" --output /tmp/clip-results
+              python scripts/qa/clip_two_customer_browser_smoke.py --file /tmp/original.webm --url "$SOURCE" --output /tmp/clip-results
               printf "full_flow_seconds=%s\n" "$((SECONDS-render_start))"
             '
