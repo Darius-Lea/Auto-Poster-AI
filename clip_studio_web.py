@@ -691,21 +691,32 @@ def delete_workspace(workspace):
         shutil.rmtree(job_dir(row['id']), ignore_errors=True)
 
 
-def process_next_job():
-    """Called by the app maintenance worker; claim at most one global render."""
+def process_next_job(*, lane='any'):
+    """Claim at most one job in a lane while keeping render concurrency at one."""
     from app_mvp import preview_mode
+    if lane not in ('any', 'render', 'original'):
+        raise ValueError('Unknown Clip Studio worker lane.')
     if preview_mode():
         return False
-    render_ready = renderer_readiness()['ready']
+    render_ready = lane != 'original' and renderer_readiness()['ready']
     init()
     now = int(time.time())
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         # A restart must not leave interrupted jobs blocking the queue forever.
         c.execute("UPDATE clip_jobs SET status='failed',error='Rendering was interrupted. Please create a new clip.',source_url='',updated=? WHERE status IN ('rendering','uploading','importing','original_importing') AND updated<?", (now, now-3600))
-        if c.execute("SELECT 1 FROM clip_jobs WHERE status IN ('rendering','importing','original_importing') LIMIT 1").fetchone():
+        if c.execute(
+                """SELECT 1 FROM clip_jobs WHERE
+                    (? AND status='original_importing') OR
+                    (? AND status IN ('rendering','importing')) LIMIT 1""",
+                (lane != 'render', lane != 'original')).fetchone():
             return False
-        row = c.execute("SELECT * FROM clip_jobs WHERE status='original_queued' OR (? AND status IN ('queued','import_queued')) ORDER BY created,id LIMIT 1", (render_ready,)).fetchone()
+        row = c.execute(
+            """SELECT * FROM clip_jobs WHERE
+                (? AND status='original_queued') OR
+                (? AND status IN ('queued','import_queued'))
+                ORDER BY created,id LIMIT 1""",
+            (lane != 'render', render_ready)).fetchone()
         if not row:
             return False
         row = dict(row)

@@ -422,7 +422,8 @@ def worker():
         import creative_jobs, analytics_workbench, clip_studio_web, clip_publishing
         _maintenance_pass('creative',creative_jobs.tick,20)
         _maintenance_pass('analytics',analytics_workbench.tick,60)
-        _maintenance_pass('clips',clip_studio_web.process_next_job,20)
+        _maintenance_pass('clips',lambda: clip_studio_web.process_next_job(lane='render'),20)
+        _maintenance_pass('clip-originals',lambda: clip_studio_web.process_next_job(lane='original'),20)
         _maintenance_pass('clip-publishing',clip_publishing.process_next_publish,20)
         time.sleep(20)
 

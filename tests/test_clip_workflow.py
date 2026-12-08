@@ -6,6 +6,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -178,6 +180,60 @@ class ClipWorkflowTests(unittest.TestCase):
         self.assertEqual(self.a.post(path+'/publish',data={'_csrf':self.csrf}).status_code, 400)
         self.assertEqual(self.a.post(path+'/delete',data={'_csrf':self.csrf}).status_code, 200)
         self.assertEqual(self.a.get(path+'/original').status_code, 404)
+
+    def test_second_customer_can_save_original_during_a_render(self):
+        first = self.upload()
+        render_started, release_render = Event(), Event()
+        original_started, release_original = Event(), Event()
+        data = b'original bytes stay unchanged'
+        client_b = self.b
+
+        def render(*args, **kwargs):
+            render_started.set()
+            if not release_render.wait(10):
+                raise TimeoutError('Test did not release renderer')
+            return self.renderer(*args, **kwargs)
+
+        def download(url, destination, **kwargs):
+            original_started.set()
+            if not release_original.wait(10):
+                raise TimeoutError('Test did not release downloader')
+            Path(destination).write_bytes(data)
+            return {'extension':'.webm', 'duration':120}
+
+        with patch('features.clip_studio.render_clip', side_effect=render), \
+                patch('video_sources.import_video_dispatch', side_effect=download) as imported, \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            rendering = pool.submit(clips.process_next_job, lane='render')
+            try:
+                self.assertTrue(render_started.wait(5))
+                response = client_b.post('/clips/originals', data={
+                    '_csrf':self.other_csrf, 'permission_confirmed':'yes',
+                    'video_url':'https://cdn.example.org/video.webm'})
+                self.assertEqual(response.status_code, 202, response.json)
+                second = response.json['job']['id']
+                downloading = pool.submit(clips.process_next_job, lane='original')
+                self.assertTrue(original_started.wait(5))
+                self.assertFalse(clips.process_next_job(lane='render'))
+                self.assertFalse(clips.process_next_job(lane='original'))
+                release_original.set()
+                self.assertTrue(downloading.result(timeout=5))
+                imported.assert_called_once()
+                self.assertFalse(rendering.done())
+                jobs_a = self.a.get('/clips/jobs').json['jobs']
+                jobs_b = client_b.get('/clips/jobs').json['jobs']
+                self.assertEqual([(j['id'],j['status']) for j in jobs_a], [(first,'rendering')])
+                self.assertEqual([(j['id'],j['status']) for j in jobs_b], [(second,'original_ready')])
+                original_url = jobs_b[0]['downloads']['original']
+                self.assertEqual(self.a.get(original_url).status_code, 404)
+                saved = client_b.get(original_url)
+                self.assertEqual(saved.get_data(), data)
+                saved.close()
+            finally:
+                release_render.set()
+                release_original.set()
+            self.assertTrue(rendering.result(timeout=5))
+        self.assertEqual(self.a.get('/clips/jobs').json['jobs'][0]['status'], 'ready')
 
     def test_original_confirmation_csrf_links_preview_and_limits(self):
         self.assertEqual(self.original_request(permission_confirmed='no').status_code, 400)
