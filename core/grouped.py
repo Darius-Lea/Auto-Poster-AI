@@ -223,8 +223,8 @@ def render_caption(members: list[dict], statuses: dict[str, str] | None = None,
     roster = [f"🚨 {count} NEW {noun} JUST BOOKED — ALLEN COUNTY JAIL 🚨"]
     for index, member in enumerate(originals, start=1):
         charge = " ".join(str(member.get("charge") or "").split())
-        detail = charge if charge else f"booking date: {member['booking_date']}"
-        roster.append(f"{index}. {member['name']} — {detail}")
+        detail = charge if charge else "charges not listed"
+        roster.append(f"{index}. {member['name']} — booked {member['booking_date']} — {detail}")
     sections = [
         TITLE,
         "\n".join(roster),
