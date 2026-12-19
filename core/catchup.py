@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from datetime import date, datetime
 import tempfile
 
 import requests
@@ -231,7 +232,16 @@ def run_batch(city: dict, conn: sqlite3.Connection, client, hash_fields, *,
             report['paused'] = True
             report['errors'].append(f'Could not archive prior individual delivery history: {exc}')
             return report
-    # Source order is retained; consecutive eligible bookings make a group.
+    # Oldest backlog first: sort eligible bookings by booking date (then
+    # detail URL for a stable order) so batch posts clear old bookings
+    # before newer arrivals, matching the single-post order.
+    def _booking_key(row):
+        try:
+            parsed = datetime.strptime(str(row['booking_date']).strip(), '%m/%d/%Y').date()
+        except (ValueError, TypeError):
+            parsed = date.max
+        return (parsed, str(row['detail_url']))
+    rows = sorted(rows, key=_booking_key)
     eligible = [row for row in rows
                 if (identity := hash_fields(row['name'], row['booking_date'], row['detail_url'])) not in published_members
                 and (not delivery.blocked(conn, identity, destination)

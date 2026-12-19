@@ -194,9 +194,9 @@ def process_city(city: dict, conn: sqlite3.Connection, args, results: dict, erro
 
 
 def booking_batch_size() -> int:
-    """Ongoing booking batch size from BOOKING_BATCH_SIZE; 0 disables batching."""
+    """Ongoing booking batch size from BOOKING_BATCH_SIZE; default 10, 0 disables batching."""
     try:
-        size = int(os.getenv("BOOKING_BATCH_SIZE", "0"))
+        size = int(os.getenv("BOOKING_BATCH_SIZE", "10"))
     except ValueError:
         return 0
     return size if 1 <= size <= 10 else 0
