@@ -33,6 +33,21 @@ def setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 
+def annotate_error(message: str) -> None:
+    """Surface a safe failure reason as a GitHub Actions annotation.
+
+    Run logs need repository admin access, so a plain log line leaves the
+    owner with only "exit code 1". Annotations show in the run summary and
+    the failure email. Callers pass only credential-free messages (Facebook
+    errors are already token-redacted); booking names are never annotated.
+    """
+    if os.getenv("GITHUB_ACTIONS") != "true":
+        return
+    text = " ".join(str(message).split())[:500]
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::error title=Auto-Poster failure::{text}", flush=True)
+
+
 def load_config(path: str) -> list[dict]:
     with open(path, "r", encoding="utf-8") as fh:
         cities = json.load(fh)
@@ -283,6 +298,7 @@ def main() -> int:
         return 0
     if args.check_status and os.getenv("PUBLISH_BACKEND", "queue").lower() != "meta":
         logging.getLogger("main").error("Daily status checks require PUBLISH_BACKEND=meta")
+        annotate_error("Daily status checks require PUBLISH_BACKEND=meta")
         return 1
     if args.check_facebook or args.check_status or (not args.dry_run and os.getenv("PUBLISH_BACKEND", "queue").lower() == "meta"):
         try:
@@ -290,6 +306,7 @@ def main() -> int:
             logging.getLogger("main").info("Facebook Page connected: %s (ID %s). This read check does not test posting permissions.", page.get("name", ""), page["id"])
         except FacebookError as exc:
             logging.getLogger("main").error("%s", exc)
+            annotate_error(str(exc))
             return 1
         if args.check_facebook:
             return 0
@@ -300,6 +317,7 @@ def main() -> int:
             publisher.destination(city["workspace_key"])
     except Exception as exc:
         logging.getLogger("main").error("Fatal config error: %s", exc)
+        annotate_error(f"Fatal config error: {exc}")
         return 1
 
     if args.city:
@@ -344,6 +362,8 @@ def main() -> int:
                         logging.getLogger("main").error("[%s] %s", city["city"], error)
         finally:
             conn.close()
+        if failed:
+            annotate_error("Roster status check failed; see the run log for the city error")
         return 1 if failed else 0
     batch_size = booking_batch_size()
     batch_mode = (bool(batch_size) and args.source_type == "booking"
@@ -351,6 +371,7 @@ def main() -> int:
     if not args.dry_run and not batch_mode and any(catchup_control.blocks_normal(
             conn, publisher.destination(city["workspace_key"])) for city in cities):
         logging.getLogger("main").error("Grouped catch-up is active or paused. Finish or reconcile Booking Catch-Up before normal individual posting resumes.")
+        annotate_error("Grouped catch-up is active or paused; reconcile Booking Catch-Up before normal posting resumes")
         conn.close()
         return 1
     results: dict = {}
@@ -375,6 +396,9 @@ def main() -> int:
     errors = {k: v for k, v in errors.items() if v}
     photos = [(i["image"], i["caption"]) for items in results.values() for i in items if i.get("image")][:10]
     notify.send_telegram_summary(results, errors, dry_run=args.dry_run, photos=photos)
+    if errors:
+        first = next(iter(errors.values()))[0]
+        annotate_error(first.split(": ", 1)[-1] if ": " in first else first)
     return 1 if errors else 0
 
 
