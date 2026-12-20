@@ -124,8 +124,8 @@ class GroupedTests(unittest.TestCase):
         self.assertTrue(caption.startswith(grouped.TITLE))
         # The roster list leads the post and names every member with details.
         self.assertIn("2 NEW INMATES JUST BOOKED", caption)
-        self.assertIn("1. Fixture 0 — booking date: 01/01/2000", caption)
-        self.assertIn("2. Fixture 1 — booking date: 01/01/2000", caption)
+        self.assertIn("1. Fixture 0 — booked 01/01/2000", caption)
+        self.assertIn("2. Fixture 1 — booked 01/01/2000", caption)
         # Only the removed member gets a status section.
         self.assertIn(f"1. Fixture 0\n{grouped.STATUS_NOTE}", caption)
         self.assertNotIn(f"2. Fixture 1\n{grouped.STATUS_NOTE}", caption)
@@ -137,7 +137,7 @@ class GroupedTests(unittest.TestCase):
         self.assertEqual(self.members, original)
         restored = grouped.render_caption(self.members, {"hash-0": "listed"})
         self.assertNotIn(grouped.STATUS_NOTE, restored)
-        self.assertIn("1. Fixture 0 — booking date: 01/01/2000", restored)
+        self.assertIn("1. Fixture 0 — booked 01/01/2000", restored)
 
     def test_caption_leads_with_name_and_charge_but_never_source_and_rejects_unknown_status(self):
         member = dict(self.members[0])
@@ -146,9 +146,9 @@ class GroupedTests(unittest.TestCase):
         caption = grouped.render_caption([member])
         self.assertTrue(caption.startswith(grouped.TITLE))
         self.assertIn("1 NEW INMATE JUST BOOKED", caption)
-        self.assertIn(f"1. {member['name']} — Example allegation", caption)
+        self.assertIn(f"1. {member['name']} — booked {member['booking_date']} — Example allegation", caption)
         self.assertNotIn(member["source_url"], caption)
-        self.assertNotIn(member["booking_date"], caption)
+        self.assertIn(member["booking_date"], caption)
         with self.assertRaises(ValueError):
             grouped.render_caption([member], {member["hash"]: "released"})
         with self.assertRaises(ValueError):
