@@ -252,6 +252,17 @@ def run_batch(city: dict, conn: sqlite3.Connection, client, hash_fields, *,
         report['paused'] = True
         report['errors'].append('Unresolved groups exist; check the Page and reconcile them before catch-up')
         return report
+    if not dry_run:
+        # A group confirmed published before a local acknowledgement failure
+        # still carries every member photo ID: finish those delivery rows
+        # from the group record instead of leaving them unresolved forever.
+        for group in grouped.list_groups(conn, destination, 'published'):
+            for member, photo_id in zip(group['members'], group['photo_ids']):
+                try:
+                    delivery.resolve(conn, member['hash'], destination,
+                                     remote_ref='meta:' + photo_id)
+                except ValueError:
+                    pass  # already completed, or not an unresolved delivery
     pending = [row for row in delivery.list_unresolved(conn) if row['destination'] == destination]
     if pending:
         # One old uncertain individual delivery must not block every batch:

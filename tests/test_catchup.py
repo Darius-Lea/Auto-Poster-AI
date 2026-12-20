@@ -186,8 +186,16 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(group['status'], 'published')
         self.assertTrue(group['post_id'])
         self.assertEqual(len(group['photo_ids']), 10)
-        self.assertTrue(self.run_batch()['paused'])
-        self.client.publish_group.assert_called_once()
+        first_members = {member['hash'] for member in group['members']}
+        second = self.run_batch(max_groups=1)
+        self.assertFalse(second['paused'])
+        self.assertFalse(second['errors'])
+        self.assertEqual(second['groups_published'], 1)
+        self.assertEqual(delivery.list_unresolved(self.conn), [])
+        other = next(g for g in grouped.list_groups(self.conn, self.destination, 'published')
+                     if g['group_key'] != group['group_key'])
+        republished = {member['hash'] for member in other['members']}
+        self.assertFalse(first_members & republished)
 
     def test_include_previous_archives_individual_receipt_and_replaces_tracking_once(self):
         first = self.identity(self.rows[0])
@@ -317,7 +325,7 @@ class CatchupTests(unittest.TestCase):
         self.conn.commit()
         self.client.recent_posts.return_value = []
         self.client.publish_group.side_effect = self.confirm_group
-        result = self.run_batch()
+        result = self.run_batch(max_groups=1)
         self.assertEqual(result['groups_published'], 1)
         self.assertFalse(result['errors'])
         self.assertEqual(grouped.list_groups(self.conn, self.destination)[0]['status'], 'published')
@@ -326,7 +334,7 @@ class CatchupTests(unittest.TestCase):
         first = self.identity(self.rows[0])
         delivery.claim(self.conn, first, self.destination)
         delivery.uncertain(self.conn, first, self.destination)
-        result = self.run_batch()
+        result = self.run_batch(max_groups=1)
         self.assertEqual(result['groups_published'], 1)
         self.assertFalse(result['errors'])
         group = grouped.list_groups(self.conn, self.destination, 'published')[0]

@@ -82,9 +82,11 @@ class GroupedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             grouped.retry_failed(self.conn, "group-1", self.destination)
         with self.assertRaises(ValueError):
-            self.publish()
-        with self.assertRaises(ValueError):
             grouped.fail(self.conn, "group-1", self.destination, "Must not erase ambiguity")
+        # The one way out of uncertain is reconciliation: an exact Page
+        # match confirms publication with the real post/photo IDs.
+        self.publish()
+        self.assertEqual(grouped.get(self.conn, "group-1", self.destination)["status"], "published")
 
     def test_bad_or_incomplete_photo_mapping_is_not_confirmed(self):
         self.create()
