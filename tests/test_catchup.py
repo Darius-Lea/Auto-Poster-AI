@@ -310,6 +310,28 @@ class CatchupTests(unittest.TestCase):
         self.client.publish_group.assert_not_called()
         self.details.assert_not_called()
 
+    def test_uncertain_group_absent_from_page_is_retried_not_stuck(self):
+        self.client.publish_group.side_effect = FacebookDeliveryUnknown('lost')
+        self.assertTrue(self.run_batch()['paused'])
+        self.conn.execute("UPDATE booking_groups SET updated_at=datetime('now','-1 hour')")
+        self.conn.commit()
+        self.client.recent_posts.return_value = []
+        self.client.publish_group.side_effect = self.confirm_group
+        result = self.run_batch()
+        self.assertEqual(result['groups_published'], 1)
+        self.assertFalse(result['errors'])
+        self.assertEqual(grouped.list_groups(self.conn, self.destination)[0]['status'], 'published')
+
+    def test_old_uncertain_individual_does_not_block_batch(self):
+        first = self.identity(self.rows[0])
+        delivery.claim(self.conn, first, self.destination)
+        delivery.uncertain(self.conn, first, self.destination)
+        result = self.run_batch()
+        self.assertEqual(result['groups_published'], 1)
+        self.assertFalse(result['errors'])
+        group = grouped.list_groups(self.conn, self.destination, 'published')[0]
+        self.assertNotIn(first, [m['hash'] for m in group['members']])
+
 
 if __name__ == '__main__':
     unittest.main()

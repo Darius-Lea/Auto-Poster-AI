@@ -133,8 +133,8 @@ def mark_published(conn: sqlite3.Connection, group_key: str, destination: str,
     identity = _identity(group_key, destination)
     post_id = _reference(post_id)
     group = get(conn, *identity)
-    if group is None or group["status"] != "pending":
-        raise ValueError("Only a pending group can be confirmed published")
+    if group is None or group["status"] not in ("pending", "uncertain"):
+        raise ValueError("Only a pending or uncertain group can be confirmed published")
     if not isinstance(photo_ids, list) or len(photo_ids) != len(group["members"]):
         raise ValueError("Every group member needs its matching confirmed photo ID")
     references = [_reference(photo_id, photo=True) for photo_id in photo_ids]
@@ -143,7 +143,8 @@ def mark_published(conn: sqlite3.Connection, group_key: str, destination: str,
     with conn:
         cursor = conn.execute(
             "UPDATE booking_groups SET status='published',post_id=?,photo_ids_json=?,error=NULL,"
-            "updated_at=CURRENT_TIMESTAMP WHERE group_key=? AND destination=? AND status='pending'",
+            "updated_at=CURRENT_TIMESTAMP WHERE group_key=? AND destination=? "
+            "AND status IN ('pending','uncertain')",
             (post_id, json.dumps(references), *identity),
         )
         if cursor.rowcount != 1:
@@ -151,14 +152,15 @@ def mark_published(conn: sqlite3.Connection, group_key: str, destination: str,
 
 
 def _transition(conn: sqlite3.Connection, group_key: str, destination: str,
-                status: str, reason: str) -> None:
+                status: str, reason: str, allowed: tuple[str, ...] = ("pending",)) -> None:
     if not isinstance(reason, str) or not reason:
         raise ValueError("A failure or uncertainty reason is required")
+    placeholders = ",".join("?" for _ in allowed)
     with conn:
         cursor = conn.execute(
             "UPDATE booking_groups SET status=?,error=?,updated_at=CURRENT_TIMESTAMP "
-            "WHERE group_key=? AND destination=? AND status='pending'",
-            (status, reason, *_identity(group_key, destination)),
+            f"WHERE group_key=? AND destination=? AND status IN ({placeholders})",
+            (status, reason, *_identity(group_key, destination), *allowed),
         )
         if cursor.rowcount != 1:
             raise ValueError("Only a pending group can change to failed or uncertain")
@@ -170,6 +172,12 @@ def mark_uncertain(conn: sqlite3.Connection, group_key: str, destination: str, r
 
 def fail(conn: sqlite3.Connection, group_key: str, destination: str, reason: str) -> None:
     _transition(conn, group_key, destination, "failed", reason)
+
+
+def resolve_absent(conn: sqlite3.Connection, group_key: str, destination: str, reason: str) -> None:
+    """Mark a pending/uncertain group failed after the Page was checked absent."""
+    _transition(conn, group_key, destination, "failed", reason,
+                allowed=("pending", "uncertain"))
 
 
 def retry_failed(conn: sqlite3.Connection, group_key: str, destination: str) -> None:

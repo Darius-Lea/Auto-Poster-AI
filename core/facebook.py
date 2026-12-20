@@ -154,6 +154,41 @@ class FacebookClient:
         if payload.get("success") is not True:
             raise FacebookDeliveryUnknown("Facebook did not confirm the caption update succeeded.")
 
+    def recent_posts(self, limit: int = 50) -> list[dict]:
+        """Read recent Page posts for delivery reconciliation; never writes."""
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise FacebookError("Recent-post limit must be between one and 100.")
+        try:
+            response = requests.get(
+                self._url + "/feed", headers=self._headers,
+                params={"fields": "id,message,created_time,attachments{subattachments{data{target{id}}}}",
+                        "limit": str(limit)},
+                timeout=(10, 30), allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise FacebookError(f"Facebook recent-post check failed ({type(exc).__name__}).") from None
+        payload = self._decode(response, upload=False)
+        data = payload.get("data")
+        if not isinstance(data, list):
+            raise FacebookError("Facebook returned an invalid recent-post list.")
+        posts = []
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            photo_ids = []
+            attachments = item.get("attachments")
+            if isinstance(attachments, dict) and isinstance(attachments.get("data"), list):
+                for attachment in attachments["data"]:
+                    sub = attachment.get("subattachments") if isinstance(attachment, dict) else None
+                    if isinstance(sub, dict) and isinstance(sub.get("data"), list):
+                        for child in sub["data"]:
+                            target = child.get("target") if isinstance(child, dict) else None
+                            if isinstance(target, dict) and isinstance(target.get("id"), str):
+                                photo_ids.append(target["id"])
+            posts.append({"id": item["id"], "message": item.get("message") or "",
+                          "created_time": item.get("created_time") or "", "photo_ids": photo_ids})
+        return posts
+
     def publish_photo(self, image_path: str, caption: str) -> str:
         with open(image_path, "rb") as image:
             try:

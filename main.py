@@ -377,11 +377,15 @@ def main() -> int:
     results: dict = {}
     errors: dict = {}
     unresolved = delivery.list_unresolved(conn)
-    if unresolved:
+    if unresolved and not batch_mode:
         errors["Delivery history"] = [
             f"{row['record_hash']} -> {row['destination']}: {row['status']}; check the Page and reconcile with --deliveries"
             for row in unresolved
         ]
+    elif unresolved:
+        logging.getLogger("main").warning(
+            "%d unresolved individual deliveries excluded from batching pending reconciliation",
+            len(unresolved))
     for city in cities:
         try:
             if batch_mode:
@@ -398,7 +402,7 @@ def main() -> int:
     notify.send_telegram_summary(results, errors, dry_run=args.dry_run, photos=photos)
     if errors:
         first = next(iter(errors.values()))[0]
-        annotate_error(first.split(": ", 1)[-1] if ": " in first else first)
+        annotate_error(first)
     return 1 if errors else 0
 
 
