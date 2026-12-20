@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import tempfile
 
 import requests
@@ -198,13 +198,67 @@ def run_batch(city: dict, conn: sqlite3.Connection, client, hash_fields, *,
     if not isinstance(full_only, bool):
         raise ValueError('full_only must be a boolean')
     destination = f"meta:{client.page_id}:{city['workspace_key']}"
-    pending = [row for row in delivery.list_unresolved(conn) if row['destination'] == destination]
     unsettled_groups = [group for group in grouped.list_groups(conn, destination)
                         if group['status'] in ('pending', 'uncertain')]
-    if pending or unsettled_groups:
+    reconciled_absent = set()
+    if unsettled_groups and not dry_run:
+        # Reconcile against the Page itself instead of pausing forever: an
+        # exact-caption post confirms publication; absence from recent posts
+        # after a grace period confirms it never landed and may be retried.
+        try:
+            recent = client.recent_posts(50)
+            if not isinstance(recent, list):
+                raise FacebookError('Recent-post check returned no usable list')
+        except Exception as exc:
+            report['paused'] = True
+            report['errors'].append(f'Uncertain group needs Page reconciliation, but the Page check failed: {exc}')
+            return report
+        now = datetime.now(timezone.utc)
+        for group in unsettled_groups:
+            match = next((post for post in recent if isinstance(post, dict)
+                          and post.get('message') == group['caption']), None)
+            if match is not None:
+                photo_ids = match.get('photo_ids') or []
+                if len(photo_ids) != len(group['members']):
+                    report['paused'] = True
+                    report['errors'].append('Uncertain group post is on the Page, but its photo IDs could not be confirmed; reconcile it before catch-up')
+                    return report
+                grouped.mark_published(conn, group['group_key'], destination,
+                                       match['id'], photo_ids)
+                for member, photo_id in zip(group['members'], photo_ids):
+                    try:
+                        delivery.complete(conn, member['hash'], destination, 'meta:' + photo_id)
+                    except ValueError:
+                        pass  # already completed before the interruption
+                report['notes'].append(f"Reconciled uncertain group as published post {match['id']}")
+                continue
+            try:
+                updated = datetime.strptime(group['updated_at'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                updated = now
+            if now - updated < timedelta(minutes=10):
+                report['paused'] = True
+                report['errors'].append('Uncertain group is not on the Page yet; waiting before retrying so a delayed post cannot duplicate')
+                return report
+            grouped.resolve_absent(conn, group['group_key'], destination,
+                                   'Checked recent Page posts: group caption absent; safe to retry')
+            for member in group['members']:
+                delivery.release(conn, member['hash'], destination)
+            reconciled_absent.add(group['group_key'])
+            report['notes'].append('Reconciled uncertain group as absent from the Page; it will be retried')
+        unsettled_groups = [group for group in grouped.list_groups(conn, destination)
+                            if group['status'] in ('pending', 'uncertain')]
+    if unsettled_groups:
         report['paused'] = True
-        report['errors'].append('Unresolved deliveries or groups exist; check the Page and reconcile them before catch-up')
+        report['errors'].append('Unresolved groups exist; check the Page and reconcile them before catch-up')
         return report
+    pending = [row for row in delivery.list_unresolved(conn) if row['destination'] == destination]
+    if pending:
+        # One old uncertain individual delivery must not block every batch:
+        # that record stays blocked/excluded, the rest proceed, no duplicate.
+        report['notes'].append(
+            f"{len(pending)} unresolved individual deliver{'y' if len(pending) == 1 else 'ies'} "
+            'excluded from batching pending Page reconciliation')
     sources = [source for source in city['sources'] if source['adapter'] == 'allen_sheriff'
                and source.get('kind', 'booking') == 'booking']
     if len(sources) != 1:
@@ -266,9 +320,12 @@ def run_batch(city: dict, conn: sqlite3.Connection, client, hash_fields, *,
                 caption = grouped.render_caption(members)
                 key = _group_key(source_identity, members)
                 if not grouped.create(conn, key, destination, source_identity, members, caption):
-                    report['paused'] = True
-                    report['errors'].append(f'Group {key} already exists; reconcile or explicitly retry its recorded outcome')
-                    break
+                    if key in reconciled_absent:
+                        grouped.retry_failed(conn, key, destination)
+                    else:
+                        report['paused'] = True
+                        report['errors'].append(f'Group {key} already exists; reconcile or explicitly retry its recorded outcome')
+                        break
                 claims = []
                 try:
                     for member in members:
